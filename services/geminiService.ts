@@ -135,7 +135,6 @@ export async function screenCompounds(geneSymbol: string, proteinStructure: stri
   const aiCandidates = JSON.parse(response.text) as Partial<DrugCandidate>[];
 
   // 2. Hydrate with Real PubChem Data
-  // We process them in parallel but limit concurrency slightly if needed, though 5 is fine.
   const enrichedCandidates = await Promise.all(aiCandidates.map(async (c) => {
     if (!c.name) return c as DrugCandidate;
     
@@ -159,6 +158,5 @@ export async function screenCompounds(geneSymbol: string, proteinStructure: stri
     } as DrugCandidate;
   }));
 
-  // Filter out any complete failures (optional, but keeping all gives better UX)
   return enrichedCandidates;
 }
