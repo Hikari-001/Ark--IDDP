@@ -148,7 +148,9 @@ export async function screenCompounds(geneSymbol: string, proteinStructure: stri
   const enrichedCandidates = await Promise.all(aiCandidates.map(async (c) => {
     if (!c.name) return c as DrugCandidate;
     
-    const realProps = await fetchPubChemProperties(c.name);
+    // Explicitly cast c.name to string to satisfy TypeScript
+    // We know it is defined because of the check above
+    const realProps = await fetchPubChemProperties(c.name as string);
     
     // If PubChem found it, use real props. If not, fallback to AI hallucinated defaults (or 0s)
     const properties = realProps || {
