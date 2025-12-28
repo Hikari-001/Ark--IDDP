@@ -232,12 +232,12 @@ const App: React.FC = () => {
       setCurrentStep(AnalysisStep.COMPLETED);
       setProgress(100);
       setSelectedCandidate(candidates[0]);
-    } catch (err) {
+    } catch (err: any) {
       console.error(err);
-      setError("分析中断：远程算力集群响应异常。请检查 API 配额或重试。");
-      addLog("[ERROR] Pipeline terminated unexpectedly.");
-      setCurrentStep(AnalysisStep.IDLE);
-      setProgress(0);
+      const errorMessage = err.message || "远程服务响应异常";
+      setError(`分析中断: ${errorMessage}`);
+      addLog(`[CRITICAL ERROR] Pipeline terminated: ${errorMessage}`);
+      // DO NOT reset to IDLE, keep the state so user can see the error
     }
   };
 
@@ -462,6 +462,17 @@ const App: React.FC = () => {
 
         {/* 主内容区 */}
         <main className="lg:col-span-9 space-y-6">
+          {/* Error Banner */}
+          {error && (
+            <div className="mb-6 p-4 bg-red-50 border border-red-200 rounded-xl flex items-center gap-3 text-red-700 animate-in fade-in slide-in-from-top-4">
+              <AlertCircle size={20} className="shrink-0" />
+              <div>
+                <p className="font-bold text-sm">发生错误</p>
+                <p className="text-xs opacity-90">{error}</p>
+              </div>
+              <button onClick={() => setError(null)} className="ml-auto p-1 hover:bg-red-100 rounded-full"><X size={16} /></button>
+            </div>
+          )}
           
           {/* 状态指示器与日志 (Side-by-Side on Desktop) */}
           {currentStep !== AnalysisStep.IDLE && (

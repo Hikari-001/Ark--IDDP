@@ -2,6 +2,11 @@
 import { GoogleGenAI, Type } from "@google/genai";
 import { AnalysisStep, GeneInfo, DrugCandidate } from "../types";
 
+// Safety check for API Key
+if (!process.env.API_KEY) {
+  console.error("Critical Error: API_KEY is missing in process.env. The GoogleGenAI client will likely fail.");
+}
+
 const ai = new GoogleGenAI({ apiKey: process.env.API_KEY });
 
 // --- UniProt API ---
@@ -62,6 +67,11 @@ async function fetchPubChemProperties(compoundName: string) {
 }
 
 export async function analyzeGene(geneSymbol: string): Promise<{ gene: GeneInfo; summary: string; pdbId?: string }> {
+  // Hard check for API Key before starting analysis
+  if (!process.env.API_KEY) {
+    throw new Error("API Key 未配置。请在 Vercel 项目设置中添加环境变量 API_KEY。");
+  }
+
   // 1. Parallel Execution: Fetch Real Data & Run AI Analysis
   const [realData, aiResponse] = await Promise.all([
     fetchUniProt(geneSymbol),
