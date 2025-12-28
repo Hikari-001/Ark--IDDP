@@ -100,14 +100,13 @@ export async function analyzeGene(geneSymbol: string): Promise<{ gene: GeneInfo;
   const aiData = JSON.parse(aiResponse.text);
 
   // 2. Merge Data (Real API data takes precedence over AI hallucination)
-  // Ensure we have strings for required fields to prevent TypeScript errors
   const safeFullName = realData?.fullName || aiData.fullName || "Unknown Gene";
   const safeDescription = realData?.description ? (realData.description.slice(0, 300) + (realData.description.length > 300 ? "..." : "")) : (aiData.description || "No description available.");
 
   return {
     gene: {
       symbol: (aiData.symbol || geneSymbol).toUpperCase(),
-      uniprotId: realData?.uniprotId || aiData.uniprotId,
+      uniprotId: realData?.uniprotId || aiData.uniprotId || "",
       fullName: safeFullName,
       description: safeDescription,
       diseaseAssociation: aiData.diseaseAssociation || []
@@ -150,12 +149,17 @@ export async function screenCompounds(geneSymbol: string, proteinStructure: stri
 
   // 2. Hydrate with Real PubChem Data
   const enrichedCandidates = await Promise.all(aiCandidates.map(async (c) => {
-    // Strict undefined check for name
+    // FIX: Check for undefined name
     const candidateName = c.name;
-    if (!candidateName) return c as DrugCandidate;
     
-    // Now candidateName is strictly string, safe to pass to fetchPubChemProperties
-    const realProps = await fetchPubChemProperties(candidateName);
+    if (!candidateName) {
+        // Return original if no name to search
+        return c as DrugCandidate;
+    }
+
+    // FIX: Explicitly cast to string to satisfy TypeScript
+    // We already checked !candidateName above, so this is safe.
+    const realProps = await fetchPubChemProperties(candidateName as string);
     
     // If PubChem found it, use real props. If not, fallback to AI hallucinated defaults (or 0s)
     const properties = realProps || {
