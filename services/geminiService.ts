@@ -7,7 +7,7 @@ if (!process.env.API_KEY) {
   console.error("Critical Error: API_KEY is missing in process.env. The GoogleGenAI client will likely fail.");
 }
 
-const ai = new GoogleGenAI({ apiKey: process.env.API_KEY });
+const ai = new GoogleGenAI({ apiKey: process.env.API_KEY as string });
 
 // --- UniProt API ---
 async function fetchUniProt(geneSymbol: string) {
@@ -97,7 +97,11 @@ export async function analyzeGene(geneSymbol: string): Promise<{ gene: GeneInfo;
     })
   ]);
 
-  const aiData = JSON.parse(aiResponse.text);
+  const text = aiResponse.text;
+  if (!text) {
+     throw new Error("AI response is empty");
+  }
+  const aiData = JSON.parse(text);
 
   // 2. Merge Data (Real API data takes precedence over AI hallucination)
   return {
@@ -142,13 +146,18 @@ export async function screenCompounds(geneSymbol: string, proteinStructure: stri
     }
   });
 
-  const aiCandidates = JSON.parse(response.text) as Partial<DrugCandidate>[];
+  const text = response.text;
+  if (!text) {
+     return [];
+  }
+  const aiCandidates = JSON.parse(text) as Partial<DrugCandidate>[];
 
   // 2. Hydrate with Real PubChem Data
   const enrichedCandidates = await Promise.all(aiCandidates.map(async (c) => {
     if (!c.name) return c as DrugCandidate;
     
-    const realProps = await fetchPubChemProperties(c.name);
+    // Explicitly cast or assert name is string to satisfy TypeScript strict null checks
+    const realProps = await fetchPubChemProperties(c.name!);
     
     // If PubChem found it, use real props. If not, fallback to AI hallucinated defaults (or 0s)
     const properties = realProps || {
