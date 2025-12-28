@@ -100,15 +100,19 @@ export async function analyzeGene(geneSymbol: string): Promise<{ gene: GeneInfo;
   const aiData = JSON.parse(aiResponse.text);
 
   // 2. Merge Data (Real API data takes precedence over AI hallucination)
+  // Ensure we have strings for required fields to prevent TypeScript errors
+  const safeFullName = realData?.fullName || aiData.fullName || "Unknown Gene";
+  const safeDescription = realData?.description ? (realData.description.slice(0, 300) + (realData.description.length > 300 ? "..." : "")) : (aiData.description || "No description available.");
+
   return {
     gene: {
-      symbol: aiData.symbol.toUpperCase(),
+      symbol: (aiData.symbol || geneSymbol).toUpperCase(),
       uniprotId: realData?.uniprotId || aiData.uniprotId,
-      fullName: realData?.fullName || aiData.fullName,
-      description: realData?.description ? (realData.description.slice(0, 300) + (realData.description.length > 300 ? "..." : "")) : aiData.description,
-      diseaseAssociation: aiData.diseaseAssociation
+      fullName: safeFullName,
+      description: safeDescription,
+      diseaseAssociation: aiData.diseaseAssociation || []
     },
-    summary: aiData.summary,
+    summary: aiData.summary || "No summary available.",
     pdbId: realData?.pdbId
   };
 }
@@ -146,11 +150,12 @@ export async function screenCompounds(geneSymbol: string, proteinStructure: stri
 
   // 2. Hydrate with Real PubChem Data
   const enrichedCandidates = await Promise.all(aiCandidates.map(async (c) => {
-    if (!c.name) return c as DrugCandidate;
+    // Strict undefined check for name
+    const candidateName = c.name;
+    if (!candidateName) return c as DrugCandidate;
     
-    // Explicitly cast c.name to string to satisfy TypeScript
-    // We know it is defined because of the check above
-    const realProps = await fetchPubChemProperties(c.name as string);
+    // Now candidateName is strictly string, safe to pass to fetchPubChemProperties
+    const realProps = await fetchPubChemProperties(candidateName);
     
     // If PubChem found it, use real props. If not, fallback to AI hallucinated defaults (or 0s)
     const properties = realProps || {
