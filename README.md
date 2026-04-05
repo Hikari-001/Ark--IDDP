@@ -1,5 +1,5 @@
 <div align="center">
-  <img alt="Ark-IDDP Banner" src="https://via.placeholder.com/1200x400/0B1021/00F0FF?text=Ark+Intelligent+Drug+Discovery+Platform" width="100%" />
+  <img alt="Ark-IDDP " src="![Uploading IMG_20260226_222441.png…]()/>
 
   # 🧬 方舟智药 (Ark-IDDP)
 
