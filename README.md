@@ -20,9 +20,10 @@
 
 ##  项目简介 (Introduction)
 
-**方舟智药 (Ark Intelligent Drug Discovery Platform)** 是一个集成化、自动化、智能化的生物医药 SaaS 平台。本项目以**“基因符号 (Gene Symbol)”**为唯一入口，融合了 Google Gemini 大模型的语义推理能力与 UniProt、ChEMBL、RCSB PDB 等权威生物数据库，实现了从靶点验证、结构预测、结合口袋分析到大规模虚拟筛选、药化属性评估的**全链路闭环**。
+**方舟智药 (Ark Intelligent Drug Discovery Platform)** 是一个集成化、自动化、智能化的生物医药 SaaS 平台。本项目以“基因符号 (Gene Symbol)”为唯一入口，融合了 Google Gemini 大模型的语义推理能力与 UniProt、ChEMBL、RCSB PDB 等权威生物数据库，实现了从靶点验证、结构预测、结合口袋分析到大规模虚拟筛选、药化属性评估的全链路闭环。
+                                “用代码解码生命，加速中国原研药诞生”
 
-本项目不仅仅是一个软件工具，其底层逻辑由团队发表于 **《Science Advances》 (IF: 13.6)** 的泛癌种成纤维细胞图谱及**两项国家发明专利**（合成致死算法 & REO 临床决策算法）提供硬核学术支撑。
+
 
 ## 核心特性 (Key Features)
 
