@@ -1,5 +1,5 @@
 <div align="center">
-  <img alt="Ark-IDDP " src="https://github.com/user-attachments/assets/0b82f5d7-0843-4487-a1b5-b8fd0ef4c032" width="100%"/>
+  <img alt="Ark-IDDP " src="https://github.com/user-attachments/assets/0b82f5d7-0843-4487-a1b5-b8fd0ef4c032" width="20%"/>
 
   # 🧬 方舟智药 (Ark-IDDP)
 
