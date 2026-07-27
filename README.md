@@ -1,7 +1,7 @@
 <div align="center">
   <img alt="Ark-IDDP " src="https://github.com/user-attachments/assets/0b82f5d7-0843-4487-a1b5-b8fd0ef4c032" width="20%"/>
 
-  # 🧬 方舟智药 (Ark-IDDP)
+  # 方舟智药 (Ark-IDDP)
 
   **基于多组学图谱与大模型的 AI 药物发现一体化开源平台**
   
