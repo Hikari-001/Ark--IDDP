@@ -984,11 +984,11 @@ const App: React.FC = () => {
                 {/* 3D Viewer */}
                 <div className="bg-slate-950 rounded-3xl overflow-hidden shadow-xl min-h-[400px] xl:min-h-[500px] h-full flex flex-col border border-slate-800">
                   {/* Header (Solid background, not overlaid) */}
-                  <div className="bg-slate-900 p-4 border-b border-slate-800 flex justify-between items-center z-10 relative">
-                     <div className="flex items-center gap-3">
-                        <h4 className="text-white font-black text-sm flex items-center gap-2"><Box size={14} className="text-blue-400" /> 交互式结构解析</h4>
+                  <div className="bg-slate-900 p-4 border-b border-slate-800 flex justify-between items-center gap-3 z-10 relative">
+                     <div className="flex min-w-0 items-center gap-3">
+                        <h4 className="shrink-0 whitespace-nowrap text-sm font-black text-white flex items-center gap-2"><Box size={14} className="text-blue-400" /> 交互式结构解析</h4>
                         <div className="h-4 w-px bg-slate-700 hidden sm:block"></div>
-                        <div className="hidden sm:flex gap-3">
+                        <div className="hidden min-[1360px]:flex gap-3">
                            <div className="text-[10px] font-bold text-slate-400">Source <span className="text-slate-200 ml-1">{result.complexStructureUrl ? `Vina complex (${result.pdbId})` : result.pdbId ? `RCSB PDB (${result.pdbId})` : 'AlphaFold Prediction'}</span></div>
                            <div className="text-[10px] font-bold text-slate-400">Quality <span className="text-green-400 ml-1">{result.pdbId ? 'Experimental' : 'In Silico'}</span></div>
                         </div>
@@ -1202,16 +1202,16 @@ const App: React.FC = () => {
               )}
 
               {/* 第二行: 筛选结果与药化雷达图 */}
-              <div className="grid grid-cols-1 xl:grid-cols-12 gap-6">
+              <div className="grid grid-cols-1 items-start xl:grid-cols-12 gap-6">
                 
                 {/* 候选化合物评估列表 */}
                 <div className="xl:col-span-8 bg-white rounded-3xl border border-slate-200 shadow-sm overflow-hidden flex flex-col">
-                  <div className="px-6 py-4 border-b border-slate-100 flex items-center justify-between bg-slate-50/50">
+                  <div className="px-4 py-4 border-b border-slate-100 flex flex-col gap-3 bg-slate-50/50 sm:px-6 sm:flex-row sm:items-center sm:justify-between">
                     <div>
-                      <h3 className="text-base font-black text-slate-900">候选化合物评估集</h3>
+                      <h3 className="text-sm font-black text-slate-900 sm:text-base">候选化合物评估集</h3>
                       <p className="text-[10px] text-slate-400 font-medium mt-0.5">来自 ChEMBL 实验活性记录，依据 AutoDock Vina 结果重排</p>
                     </div>
-                    <div className="flex gap-2">
+                    <div className="flex shrink-0 gap-2 self-end sm:self-auto">
                        <button 
                          onClick={() => { setFilterVerified(!filterVerified); showToast(filterVerified ? "显示全部候选化合物" : "仅显示具有 PubChem 理化性质的候选化合物", "info"); }}
                          className={`p-1.5 transition-colors ${filterVerified ? 'text-blue-600 bg-blue-100 rounded-lg' : 'text-slate-400 hover:text-slate-900'}`}
@@ -1240,10 +1240,10 @@ const App: React.FC = () => {
                     <table className="w-full text-left">
                       <thead>
                         <tr className="border-b border-slate-50">
-                          <th className="px-6 py-3 text-[9px] font-black text-slate-400 uppercase tracking-widest">候选化合物 / ID</th>
-                          <th className="px-6 py-3 text-[9px] font-black text-slate-400 uppercase tracking-widest">来源库</th>
-                          <th className="px-6 py-3 text-[9px] font-black text-slate-400 uppercase tracking-widest text-center">Vina 对接评分</th>
-                          <th className="px-6 py-3 text-[9px] font-black text-slate-400 uppercase tracking-widest">数据来源</th>
+                          <th className="px-4 py-3 text-[9px] font-black text-slate-400 uppercase tracking-widest sm:px-6">候选化合物 / ID</th>
+                          <th className="hidden px-6 py-3 text-[9px] font-black text-slate-400 uppercase tracking-widest md:table-cell">来源库</th>
+                          <th className="px-4 py-3 text-[9px] font-black text-slate-400 uppercase tracking-widest text-center sm:px-6">Vina 对接评分</th>
+                          <th className="hidden px-6 py-3 text-[9px] font-black text-slate-400 uppercase tracking-widest md:table-cell">数据来源</th>
                         </tr>
                       </thead>
                       <tbody className="divide-y divide-slate-50">
@@ -1260,21 +1260,24 @@ const App: React.FC = () => {
                               onClick={() => setSelectedCandidate(c)}
                               className={`group cursor-pointer transition-all ${selectedCandidate?.id === c.id ? 'bg-blue-50/50' : 'hover:bg-slate-50'}`}
                             >
-                              <td className="px-6 py-3.5">
+                              <td className="px-4 py-3.5 sm:px-6">
                                 <div className="flex items-center gap-3">
                                   <div className={`w-1.5 h-8 rounded-full transition-all ${selectedCandidate?.id === c.id ? 'bg-blue-600 scale-y-100' : 'bg-slate-200 scale-y-50'}`} />
                                   <div>
                                     <p className="text-xs font-black text-slate-800 group-hover:text-blue-600 transition-colors">{c.name}</p>
-                                    <p className="text-[9px] text-slate-400 font-mono mt-0.5">{c.id}</p>
+                                    <p className="text-[9px] text-slate-400 font-mono mt-0.5">
+                                      {c.id}
+                                      <span className="md:hidden"> · {c.source}</span>
+                                    </p>
                                   </div>
                                 </div>
                               </td>
-                              <td className="px-6 py-3.5">
+                              <td className="hidden px-6 py-3.5 md:table-cell">
                                  <span className={`px-2 py-0.5 rounded text-[9px] font-black border ${DATABASES.find(d => d.name === c.source)?.color || 'bg-slate-100'} border-black/5`}>
                                     {c.source}
                                  </span>
                               </td>
-                              <td className="px-6 py-3.5">
+                              <td className="px-4 py-3.5 sm:px-6">
                                 <div className="flex flex-col items-center">
                                   <span className="text-xs font-black text-blue-600">{c.affinityScore.toFixed(2)}</span>
                                   <div className="w-10 h-1 bg-slate-100 rounded-full mt-1 overflow-hidden">
@@ -1282,7 +1285,7 @@ const App: React.FC = () => {
                                   </div>
                                 </div>
                               </td>
-                              <td className="px-6 py-3.5">
+                              <td className="hidden px-6 py-3.5 md:table-cell">
                                  <div className="flex items-center gap-1.5">
                                     {c.cid ? (
                                       <span className="flex items-center gap-1 px-1.5 py-0.5 bg-green-50 text-green-600 border border-green-100 rounded text-[9px] font-bold">
@@ -1392,9 +1395,12 @@ const App: React.FC = () => {
                      <Dna size={48} className="animate-spin-slow" />
                   </div>
                </div>
-               <div className="text-center max-w-xl space-y-4">
-                  <h2 className="max-w-2xl text-3xl font-black tracking-tight text-slate-900 sm:text-4xl">从靶标证据到候选化合物的可复现评估</h2>
-                  <p className="text-slate-500 font-medium leading-relaxed">
+               <div className="max-w-4xl space-y-4 text-center">
+                  <h2 className="max-w-4xl text-[30px] font-black leading-tight tracking-tight text-slate-900 sm:text-3xl lg:text-4xl">
+                    <span className="block sm:inline">从靶标证据到候选化合物</span>
+                    <span className="block sm:inline">的可复现评估</span>
+                  </h2>
+                  <p className="mx-auto max-w-2xl text-slate-500 font-medium leading-relaxed">
                     方舟智药整合 UniProt、RCSB PDB/AlphaFold DB、ChEMBL、PubChem 与 AutoDock Vina，生成可追溯的计算筛选证据与候选化合物分析报告。
                   </p>
                </div>
