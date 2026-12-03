@@ -12,9 +12,12 @@ export enum AnalysisStep {
 export interface GeneInfo {
   symbol: string;
   uniprotId?: string;
+  uniprot_id?: string;
   fullName: string;
+  full_name?: string;
   description: string;
   diseaseAssociation: string[];
+  disease_association?: string[];
 }
 
 export interface DrugCandidateProperties {
@@ -33,15 +36,61 @@ export interface DrugCandidate {
   similarity: number;
   type: string;
   evidence: string;
+  activityEvidence?: string;
+  dockingEvidence?: string;
   properties: DrugCandidateProperties;
+  cid?: string;
+  imageUrl?: string;
+  chemblId?: string;
+  smiles?: string;
+  pchemblValue?: number;
+  standardValue?: number;
+  standardUnits?: string;
+  standardType?: string;
+  vinaLog?: string;
+}
+
+export interface PocketInfo {
+  id: string;
+  name: string;
+  description: string;
+  center: [number, number, number];
+  size: [number, number, number];
+  score?: number;
+  probability?: number;
+  volume?: number;
+  druggability?: number;
+  residues: string[];
+  detector: string;
+}
+
+export interface ValidationReport {
+  status: string;
+  ligandName?: string;
+  vinaScore?: number;
+  rmsd?: number;
+  passed: boolean;
+  notes: string;
 }
 
 export interface AnalysisResult {
   gene: GeneInfo;
   pockets: string[];
+  pocketDetails?: PocketInfo[];
   candidates: DrugCandidate[];
   summary: string;
   structureUrl?: string;
   timestamp?: number;
   pdbId?: string;
+  reportUrl?: string;
+  reportMarkdown?: string;
+  jobId?: string;
+  aiMode?: string;
+  pipelineVersion?: string;
+  provenance?: Record<string, string>;
+  validation?: ValidationReport;
+  complexStructureUrl?: string;
+  structureScore?: number;
+  structureReason?: string;
+  hasCocrystal?: boolean;
 }

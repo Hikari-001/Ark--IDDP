@@ -4,35 +4,230 @@ import {
   Dna, Search, Activity, Layers, Zap, Database, ChevronRight, 
   CheckCircle2, Loader2, ExternalLink, Cpu, Microscope, Info, 
   ArrowRight, History, Box, Download, FileText, Share2, Filter,
-  X, Server, Code, Terminal, ShieldCheck, Globe, Target, AlertCircle
+  X, Server, Code, Terminal, ShieldCheck, Globe, Target, AlertCircle,
+  Trash2, Menu
 } from 'lucide-react';
 import { 
   BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip, 
   ResponsiveContainer, Cell, RadarChart, PolarGrid, 
   PolarAngleAxis, PolarRadiusAxis, Radar 
 } from 'recharts';
-import { AnalysisStep, GeneInfo, DrugCandidate, AnalysisResult } from './types';
-import { analyzeGene, screenCompounds } from './services/geminiService';
+import { AnalysisStep, DrugCandidate, AnalysisResult } from './types';
+import {
+  cancelAnalysis,
+  csvUrl,
+  deleteAnalysisJob,
+  getHealth,
+  listAnalysisJobs,
+  reportUrl,
+  runAnalysis,
+  type HealthSnapshot,
+  type JobSnapshot,
+} from './services/apiService';
 
 const STEP_LABELS: Record<AnalysisStep, string> = {
   [AnalysisStep.IDLE]: '准备就绪',
-  [AnalysisStep.TARGET_VALIDATION]: '靶标识别与验证',
-  [AnalysisStep.STRUCTURE_PREDICTION]: 'AlphaFold 结构预测',
-  [AnalysisStep.POCKET_ANALYSIS]: '结合口袋计算分析',
-  [AnalysisStep.VIRTUAL_SCREENING]: '大规模虚拟筛选',
-  [AnalysisStep.VISUAL_VALIDATION]: '动力学模拟与验证',
+  [AnalysisStep.TARGET_VALIDATION]: '靶标识别与证据核验',
+  [AnalysisStep.STRUCTURE_PREDICTION]: '蛋白结构检索与适用性评估',
+  [AnalysisStep.POCKET_ANALYSIS]: '结合口袋识别与几何分析',
+  [AnalysisStep.VIRTUAL_SCREENING]: '候选化合物对接评估',
+  [AnalysisStep.VISUAL_VALIDATION]: '证据整合与报告生成',
   [AnalysisStep.COMPLETED]: '分析报告已生成'
 };
 
 const DATABASES = [
-  { name: 'DrugBank', color: 'bg-blue-100 text-blue-700', count: '14,500+', type: '已批准/实验性药物' },
-  { name: 'ChEMBL', color: 'bg-emerald-100 text-emerald-700', count: '2,100,000+', type: '生物活性数据' },
-  { name: 'ZINC', color: 'bg-purple-100 text-purple-700', count: '230,000,000+', type: '虚拟筛选库' },
-  { name: 'PubChem', color: 'bg-amber-100 text-amber-700', count: '111,000,000+', type: '化学物质' },
-  { name: 'TCMSP', color: 'bg-rose-100 text-rose-700', count: '499+', type: '中草药成分' }
+  { name: 'UniProt', color: 'bg-blue-100 text-blue-700', count: '按需检索', type: '靶点与蛋白注释', active: true },
+  { name: 'RCSB PDB', color: 'bg-cyan-100 text-cyan-700', count: '按需检索', type: '实验三维结构', active: true },
+  { name: 'AlphaFold', color: 'bg-indigo-100 text-indigo-700', count: '按需检索', type: '预测三维结构', active: true },
+  { name: 'ChEMBL', color: 'bg-emerald-100 text-emerald-700', count: '按需检索', type: '生物活性数据', active: true },
+  { name: 'PubChem', color: 'bg-amber-100 text-amber-700', count: '按需检索', type: '化学物质与理化性质', active: true },
+  { name: 'DrugBank', color: 'bg-slate-100 text-slate-600', count: '参考目录', type: '需商业授权，当前未接入', active: false },
+  { name: 'ZINC', color: 'bg-slate-100 text-slate-600', count: '参考目录', type: '大规模筛选库，当前未接入', active: false },
+  { name: 'TCMSP', color: 'bg-slate-100 text-slate-600', count: '参考目录', type: '中药成分库，当前未接入', active: false }
 ];
 
 type ModalType = 'none' | 'databases' | 'about';
+
+const formatActivityEvidence = (candidate: DrugCandidate): string => {
+  if (candidate.activityEvidence) return candidate.activityEvidence;
+  const hasMeasurement =
+    candidate.standardValue != null ||
+    candidate.pchemblValue != null;
+  if (!hasMeasurement) return "未匹配到可解析的 ChEMBL 实验活性记录。";
+  const measurement = candidate.standardValue != null
+    ? `${candidate.standardValue} ${candidate.standardUnits || ''}`.trim()
+    : 'N/A';
+  return `ChEMBL ${candidate.standardType || '实验活性'}：${measurement}；pChEMBL ${
+    candidate.pchemblValue?.toFixed(2) ?? 'N/A'
+  }。`;
+};
+
+const formatDockingEvidence = (candidate: DrugCandidate): string =>
+  candidate.dockingEvidence ||
+  `AutoDock Vina 预测对接评分：${candidate.affinityScore.toFixed(2)} kcal/mol。`;
+
+// --- ProteinViewer Component ---
+const ProteinViewer = ({
+  pdbId,
+  uniprotId,
+  customStructureUrl,
+}: {
+  pdbId?: string;
+  uniprotId?: string;
+  customStructureUrl?: string;
+}) => {
+  const containerRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    let isMounted = true;
+    const initPlugin = async () => {
+      if (!document.getElementById('pdbe-molstar-css')) {
+        const link = document.createElement('link');
+        link.id = 'pdbe-molstar-css';
+        link.rel = 'stylesheet';
+        link.href = '/vendor/molstar/pdbe-molstar-light.css';
+        document.head.appendChild(link);
+      }
+      if (!(window as any).PDBeMolstarPlugin) {
+        const script = document.createElement('script');
+        script.src = '/vendor/molstar/pdbe-molstar-plugin.js';
+        script.async = true;
+        document.head.appendChild(script);
+        await new Promise(resolve => {
+          script.onload = resolve;
+        });
+      }
+
+      if (!isMounted) return;
+
+      if (containerRef.current && (window as any).PDBeMolstarPlugin) {
+        containerRef.current.innerHTML = '';
+        const plugin = new (window as any).PDBeMolstarPlugin();
+        
+        const options: any = {
+          hideControls: true,
+          hideExpandIcon: false,
+          hideSettingsIcon: true,
+          hideSelectionIcon: true,
+          hideAnimationIcon: true,
+          hideWatermark: true,
+          bgColor: { r: 2, g: 6, b: 23 }, // slate-950
+          lighting: 'plastic',
+        };
+
+        // Validate structure availability to prevent 404 errors
+        let validPdbId = pdbId?.toLowerCase();
+        let validUniprotId = uniprotId;
+        let afCifUrl = '';
+        let esmFoldBlobUrl = '';
+
+        if (customStructureUrl) {
+          options.customData = {
+            url: new URL(customStructureUrl, window.location.origin).toString(),
+            format: 'pdb',
+          };
+        } else if (validPdbId) {
+          try {
+            const res = await fetch(`https://data.rcsb.org/rest/v1/core/entry/${validPdbId}`);
+            if (!res.ok) {
+              await res.text().catch(() => {});
+              validPdbId = undefined;
+            }
+          } catch (e) {
+            validPdbId = undefined;
+          }
+        }
+
+        if (!validPdbId && validUniprotId) {
+          try {
+            const res = await fetch(`https://alphafold.ebi.ac.uk/api/prediction/${validUniprotId}`, {
+              headers: { 'Accept': 'application/json' }
+            });
+            if (res.ok) {
+              const data = await res.json();
+              if (data && data.length > 0 && data[0].cifUrl) {
+                afCifUrl = data[0].cifUrl;
+              } else {
+                validUniprotId = undefined;
+              }
+            } else {
+              await res.text().catch(() => {});
+              validUniprotId = undefined;
+            }
+          } catch (e) {
+            validUniprotId = undefined;
+          }
+        }
+
+        // If both failed, try ESMFold prediction
+        if (!validPdbId && !afCifUrl && validUniprotId) {
+          try {
+            // 1. Get sequence from UniProt
+            const uniRes = await fetch(`https://rest.uniprot.org/uniprotkb/${validUniprotId}.json`);
+            if (uniRes.ok) {
+              const uniData = await uniRes.json();
+              const sequence = uniData.sequence?.value;
+              // ESMFold public API limit is 400 amino acids
+              if (sequence && sequence.length <= 400) {
+                // 2. Predict structure via ESMFold
+                const esmRes = await fetch('https://api.esmatlas.com/foldSequence/v1/pdb/', {
+                  method: 'POST',
+                  body: sequence
+                });
+                if (esmRes.ok) {
+                  const pdbString = await esmRes.text();
+                  const blob = new Blob([pdbString], { type: 'text/plain' });
+                  esmFoldBlobUrl = URL.createObjectURL(blob);
+                } else {
+                  await esmRes.text().catch(() => {});
+                }
+              }
+            } else {
+              await uniRes.text().catch(() => {});
+            }
+          } catch (e) {
+            console.error("ESMFold prediction failed:", e);
+          }
+        }
+
+        if (validPdbId) {
+          options.moleculeId = validPdbId;
+        } else if (afCifUrl) {
+          options.customData = {
+            url: afCifUrl,
+            format: 'cif'
+          };
+          options.alphafoldView = true;
+        } else if (esmFoldBlobUrl) {
+          options.customData = {
+            url: esmFoldBlobUrl,
+            format: 'pdb'
+          };
+        } else {
+          if (containerRef.current) {
+            containerRef.current.innerHTML = '<div class="flex items-center justify-center h-full text-slate-400 text-sm">暂无可用三维结构 (序列过长或未收录)</div>';
+          }
+          return;
+        }
+
+        if (isMounted) {
+          plugin.render(containerRef.current, options);
+        }
+      }
+    };
+
+    initPlugin();
+
+    return () => {
+      isMounted = false;
+      if (containerRef.current) {
+        containerRef.current.innerHTML = '';
+      }
+    };
+  }, [pdbId, uniprotId, customStructureUrl]);
+
+  return <div ref={containerRef} className="w-full h-full absolute inset-0 z-0" style={{ pointerEvents: 'auto' }} />;
+};
 
 // --- Toast Component ---
 const Toast = ({ msg, type, onClose }: { msg: string, type: 'success' | 'info', onClose: () => void }) => {
@@ -65,6 +260,13 @@ const App: React.FC = () => {
   const [activePocketIndex, setActivePocketIndex] = useState(0);
   const [toast, setToast] = useState<{msg: string, type: 'success' | 'info'} | null>(null);
   const [filterVerified, setFilterVerified] = useState(false);
+  const [currentJobId, setCurrentJobId] = useState<string | null>(null);
+  const [isRunning, setIsRunning] = useState(false);
+  const [isCancelling, setIsCancelling] = useState(false);
+  const [lastGeneSymbol, setLastGeneSymbol] = useState('');
+  const [health, setHealth] = useState<HealthSnapshot | null>(null);
+  const [healthStatus, setHealthStatus] = useState<'checking' | 'online' | 'offline'>('checking');
+  const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
 
   // Auto-scroll logs
   useEffect(() => {
@@ -76,13 +278,118 @@ const App: React.FC = () => {
   // Load History
   useEffect(() => {
     const saved = localStorage.getItem('ark_history');
-    if (saved) setHistory(JSON.parse(saved));
+    let localHistory: AnalysisResult[] = [];
+    try {
+      const parsed = saved ? JSON.parse(saved) : [];
+      if (Array.isArray(parsed)) {
+        localHistory = parsed.filter(item => item?.gene?.symbol);
+        setHistory(localHistory);
+      }
+    } catch {
+      localStorage.removeItem('ark_history');
+    }
+    void listAnalysisJobs(10)
+      .then(jobs => {
+        const completed = jobs
+          .filter(job => job.status === "completed" && job.result)
+          .map(job => ({ ...job.result!, reportMarkdown: undefined }));
+        const merged = [...completed, ...localHistory]
+          .filter((item, index, items) =>
+            items.findIndex(candidate =>
+              (candidate.jobId && item.jobId)
+                ? candidate.jobId === item.jobId
+                : candidate.gene.symbol === item.gene.symbol
+                  && candidate.timestamp === item.timestamp
+            ) === index
+          )
+          .slice(0, 10);
+        setHistory(merged);
+        try {
+          localStorage.setItem('ark_history', JSON.stringify(merged));
+        } catch {
+          // Server-backed history still works if local storage is full.
+        }
+      })
+      .catch(() => {
+        // Local history remains usable when the backend is offline.
+      });
+  }, []);
+
+  useEffect(() => {
+    if (activeModal === 'none') return;
+    const previousOverflow = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') setActiveModal('none');
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => {
+      document.body.style.overflow = previousOverflow;
+      window.removeEventListener('keydown', handleKeyDown);
+    };
+  }, [activeModal]);
+
+  useEffect(() => {
+    let active = true;
+    const checkHealth = async () => {
+      try {
+        const snapshot = await getHealth();
+        if (!active) return;
+        setHealth(snapshot);
+        setHealthStatus(snapshot.status === "ok" ? "online" : "offline");
+      } catch {
+        if (active) setHealthStatus("offline");
+      }
+    };
+    void checkHealth();
+    const timer = window.setInterval(checkHealth, 30000);
+    return () => {
+      active = false;
+      window.clearInterval(timer);
+    };
   }, []);
 
   const saveToHistory = (newResult: AnalysisResult) => {
-    const updated = [newResult, ...history.slice(0, 9)];
+    setHistory(previous => {
+      const compactResult: AnalysisResult = {
+        ...newResult,
+        reportMarkdown: undefined,
+      };
+      const updated = [
+        compactResult,
+        ...previous.filter(h => h.gene.symbol !== newResult.gene.symbol).slice(0, 9),
+      ];
+      try {
+        localStorage.setItem('ark_history', JSON.stringify(updated));
+      } catch {
+        showToast("本地历史记录空间不足，本次结果未保存到浏览器", "info");
+      }
+      return updated;
+    });
+  };
+
+  const deleteHistoryItem = async (indexToDelete: number, e: React.MouseEvent) => {
+    e.stopPropagation();
+    const item = history[indexToDelete];
+    if (item?.jobId) {
+      try {
+        await deleteAnalysisJob(item.jobId);
+      } catch (err) {
+        showToast(
+          err instanceof Error ? `服务端记录删除失败：${err.message}` : "服务端记录删除失败",
+          "info",
+        );
+        return;
+      }
+    }
+    const updated = history.filter((_, idx) => idx !== indexToDelete);
     setHistory(updated);
-    localStorage.setItem('ark_history', JSON.stringify(updated));
+    try {
+      localStorage.setItem('ark_history', JSON.stringify(updated));
+    } catch {
+      // The in-memory state is still updated even if browser storage is unavailable.
+    }
+    showToast("记录已删除", "info");
   };
 
   const addLog = (message: string) => {
@@ -97,9 +404,20 @@ const App: React.FC = () => {
   const handleExport = () => {
     if (!result) return;
     try {
-      const headers = "ID,Name,Source,AffinityScore(kcal/mol),Similarity,Evidence,Verified(PubChem)\n";
+      const backendCsv = csvUrl(result);
+      if (backendCsv) {
+        const link = document.createElement('a');
+        link.href = backendCsv;
+        link.setAttribute('download', `${result.gene.symbol}_screening_results.csv`);
+        document.body.appendChild(link);
+        link.click();
+        document.body.removeChild(link);
+        showToast("CSV 数据导出成功", "success");
+        return;
+      }
+      const headers = "ID,Name,Source,AffinityScore(kcal/mol),Evidence,PubChemCID\n";
       const rows = result.candidates.map(c => 
-        `${c.id},"${c.name}",${c.source},${c.affinityScore},${c.similarity},"${c.evidence.replace(/"/g, '""')}",${c.similarity > 0.9 ? 'Yes' : 'No'}`
+        `${c.id},"${c.name}",${c.source},${c.affinityScore},"${c.evidence.replace(/"/g, '""')}",${c.cid || ''}`
       ).join("\n");
       const blob = new Blob([headers + rows], { type: 'text/csv;charset=utf-8;' });
       const url = URL.createObjectURL(blob);
@@ -115,10 +433,25 @@ const App: React.FC = () => {
     }
   };
 
-  const handleCopySummary = () => {
+  const handleReportDownload = () => {
     if (!result) return;
-    navigator.clipboard.writeText(`${result.gene.symbol} Analysis Summary:\n${result.summary}\n\n[Ark Intelligent Drug Discovery Platform]`);
-    showToast("摘要已复制到剪贴板", "success");
+    const url = reportUrl(result);
+    if (!url) {
+      showToast("当前记录没有后端报告", "info");
+      return;
+    }
+    window.open(url, "_blank", "noopener,noreferrer");
+    showToast("正在打开分析报告", "success");
+  };
+
+  const handleCopySummary = async () => {
+    if (!result) return;
+    try {
+      await navigator.clipboard.writeText(`${result.gene.symbol} Analysis Summary:\n${result.summary}\n\n[Ark Intelligent Drug Discovery Platform]`);
+      showToast("摘要已复制到剪贴板", "success");
+    } catch {
+      showToast("浏览器未允许访问剪贴板", "info");
+    }
   };
 
   const handleShare = async () => {
@@ -129,16 +462,30 @@ const App: React.FC = () => {
       url: window.location.href
     };
     if (navigator.share) {
-      try { await navigator.share(shareData); } catch (e) {}
+      try {
+        await navigator.share(shareData);
+      } catch {
+        showToast("已取消分享", "info");
+      }
     } else {
-      navigator.clipboard.writeText(window.location.href);
-      showToast("页面链接已复制", "success");
+      try {
+        await navigator.clipboard.writeText(window.location.href);
+        showToast("页面链接已复制", "success");
+      } catch {
+        showToast("浏览器未允许访问剪贴板", "info");
+      }
     }
   };
 
   const handleExternalLink = () => {
     if (!result) return;
-    if (result.pdbId) {
+    if (result.pdbId?.startsWith('AF-')) {
+      window.open(
+        `https://alphafold.ebi.ac.uk/entry/${result.gene.uniprotId || result.pdbId.replace('AF-', '')}`,
+        '_blank',
+        'noopener,noreferrer',
+      );
+    } else if (result.pdbId) {
       window.open(`https://www.rcsb.org/structure/${result.pdbId}`, '_blank');
     } else {
       window.open(`https://alphafold.ebi.ac.uk/search/text/${result.gene.uniprotId || result.gene.symbol}`, '_blank');
@@ -146,8 +493,39 @@ const App: React.FC = () => {
     showToast("正在跳转至外部数据库...", "info");
   };
 
+  const handleReturnHome = () => {
+    if (isRunning) {
+      showToast("当前任务正在运行，请先取消任务", "info");
+      return;
+    }
+    setResult(null);
+    setSelectedCandidate(null);
+    setCurrentStep(AnalysisStep.IDLE);
+    setProgress(0);
+    setError(null);
+    setSystemLogs([]);
+    setActivePocketIndex(0);
+    setMobileMenuOpen(false);
+  };
+
+  const openHistoryResult = (savedResult: AnalysisResult) => {
+    setResult(savedResult);
+    setSelectedCandidate(savedResult.candidates?.[0] || null);
+    setSystemLogs([]);
+    setError(null);
+    setCurrentStep(AnalysisStep.COMPLETED);
+    setProgress(100);
+    setActivePocketIndex(0);
+    setFilterVerified(false);
+  };
+
   const runPipeline = async (geneSymbol: string) => {
+    if (isRunning) return;
     try {
+      setIsRunning(true);
+      setIsCancelling(false);
+      setCurrentJobId(null);
+      setLastGeneSymbol(geneSymbol);
       setError(null);
       setResult(null);
       setSelectedCandidate(null);
@@ -156,88 +534,58 @@ const App: React.FC = () => {
       setFilterVerified(false);
       
       addLog(`初始化分析管线: 目标基因 ${geneSymbol}`);
-      
-      // Step 1: Target Validation
       setCurrentStep(AnalysisStep.TARGET_VALIDATION);
-      setProgress(10);
-      addLog("正在查询 UniProtKB 数据库...");
-      
-      // Fetch Real Data + AI Analysis
-      const geneData = await analyzeGene(geneSymbol);
-      
-      addLog(`靶点验证成功: ${geneData.gene.fullName} (ID: ${geneData.gene.uniprotId})`);
-      if (geneData.pdbId) {
-        addLog(`关联晶体结构 ID: ${geneData.pdbId} (RCSB PDB)`);
-      }
-      
-      // Step 2: Structure Prediction
-      setCurrentStep(AnalysisStep.STRUCTURE_PREDICTION);
-      setProgress(30);
-      if (geneData.pdbId) {
-        addLog("检索到实验解析结构，跳过 AlphaFold 预测。");
-        addLog("加载 PDB 结构文件...");
-      } else {
-        addLog("未找到晶体结构，启动 AlphaFold2 推理引擎...");
-        addLog("MSA (多序列比对) 构建中...");
-      }
-      await new Promise(r => setTimeout(r, 800)); 
-      addLog("结构置信度验证通过。");
-      await new Promise(r => setTimeout(r, 700));
-
-      // Step 3: Pocket Analysis
-      setCurrentStep(AnalysisStep.POCKET_ANALYSIS);
-      setProgress(50);
-      addLog("加载 FPocket 算法进行结合位点探测...");
-      await new Promise(r => setTimeout(r, 600));
-      addLog("识别到潜在口袋: 3个。筛选最佳 Druggable 区域...");
-      addLog("计算口袋体积与疏水性参数...");
-      await new Promise(r => setTimeout(r, 600));
-
-      // Step 4: Virtual Screening
-      setCurrentStep(AnalysisStep.VIRTUAL_SCREENING);
-      setProgress(75);
-      addLog("连接 PubChem 数据库 API...");
-      addLog("获取实时化学属性 (Molecular Weight, LogP, TPSA)...");
-      addLog("启动 AutoDock Vina 批处理 (Threads: 64)...");
-      
-      const candidates = await screenCompounds(geneSymbol, "mock_structure");
-      
-      addLog(`筛选完成。Top ${candidates.length} 候选分子已验证。`);
-
-      // Step 5: Visual Validation
-      setCurrentStep(AnalysisStep.VISUAL_VALIDATION);
-      setProgress(90);
-      addLog("执行 10ns 分子动力学模拟 (MD) 预验证...");
-      addLog("计算 RMSD 稳定性指标...");
-      await new Promise(r => setTimeout(r, 800));
-      addLog("所有计算任务完成。生成最终报告。");
-
-      // Construct Real Image URL if PDB ID exists, otherwise use a generic scientific placeholder
-      const structureUrl = geneData.pdbId 
-        ? `https://cdn.rcsb.org/images/structures/${geneData.pdbId.toLowerCase()}_assembly-1.jpeg`
-        : `https://cdn.rcsb.org/images/rutgers/5w/5w12/5w12.pdb1-250.jpg`; 
-
-      const finalResult: AnalysisResult = {
-        gene: geneData.gene,
-        summary: geneData.summary,
-        candidates: candidates,
-        pockets: ['Site-1 (ATP Binding)', 'Site-2 (Allosteric)', 'Site-3 (Surface)'],
-        structureUrl: structureUrl,
-        timestamp: Date.now(),
-        pdbId: geneData.pdbId
+      const stepMap: Record<JobSnapshot['step'], AnalysisStep> = {
+        IDLE: AnalysisStep.IDLE,
+        TARGET_VALIDATION: AnalysisStep.TARGET_VALIDATION,
+        STRUCTURE_PREDICTION: AnalysisStep.STRUCTURE_PREDICTION,
+        POCKET_ANALYSIS: AnalysisStep.POCKET_ANALYSIS,
+        VIRTUAL_SCREENING: AnalysisStep.VIRTUAL_SCREENING,
+        VISUAL_VALIDATION: AnalysisStep.VISUAL_VALIDATION,
+        COMPLETED: AnalysisStep.COMPLETED,
       };
+      const finalResult = await runAnalysis(
+        geneSymbol,
+        (snapshot) => {
+          setCurrentStep(stepMap[snapshot.step] || AnalysisStep.TARGET_VALIDATION);
+          setProgress(snapshot.progress);
+          setSystemLogs(snapshot.logs);
+        },
+        undefined,
+        setCurrentJobId,
+      );
 
       setResult(finalResult);
       saveToHistory(finalResult);
       setCurrentStep(AnalysisStep.COMPLETED);
       setProgress(100);
-      setSelectedCandidate(candidates[0]);
-    } catch (err: any) {
+      setSelectedCandidate(finalResult.candidates[0] || null);
+      showToast("计算流程完成，分析报告已生成", "success");
+    } catch (err) {
       console.error(err);
-      const errorMessage = err.message || "远程服务响应异常";
-      setError(`分析中断: ${errorMessage}`);
-      addLog(`[CRITICAL ERROR] Pipeline terminated: ${errorMessage}`);
-      // DO NOT reset to IDLE, keep the state so user can see the error
+      const message = err instanceof Error ? err.message : "后端计算服务响应异常";
+      if (message.includes("取消")) {
+        showToast("任务已取消", "info");
+        addLog("[CANCEL] 用户取消了任务。");
+      } else {
+        setError(`分析中断：${message}`);
+      }
+    } finally {
+      setIsRunning(false);
+      setIsCancelling(false);
+      setCurrentJobId(null);
+    }
+  };
+
+  const handleCancelAnalysis = async () => {
+    if (!currentJobId || isCancelling) return;
+    setIsCancelling(true);
+    try {
+      await cancelAnalysis(currentJobId);
+      showToast("已发送取消请求", "info");
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : "取消任务失败", "info");
+      setIsCancelling(false);
     }
   };
 
@@ -256,41 +604,42 @@ const App: React.FC = () => {
   const displayedCandidates = useMemo(() => {
     if (!result) return [];
     if (!filterVerified) return result.candidates;
-    return result.candidates.filter(c => c.similarity > 0.9);
+    return result.candidates.filter(c => Boolean(c.cid));
   }, [result, filterVerified]);
 
   // Modal Components (Database & About)
   const DatabaseModal = () => (
     <div className="fixed inset-0 z-[100] flex items-center justify-center p-4">
       <div className="absolute inset-0 bg-slate-900/40 backdrop-blur-sm" onClick={() => setActiveModal('none')} />
-      <div className="bg-white rounded-3xl w-full max-w-3xl shadow-2xl relative overflow-hidden animate-in fade-in zoom-in-95 duration-200">
+      <div role="dialog" aria-modal="true" aria-label="数据库与数据源" className="bg-white rounded-2xl w-full max-w-3xl max-h-[90vh] shadow-2xl relative overflow-hidden animate-in fade-in zoom-in-95 duration-200 flex flex-col">
         <div className="p-6 border-b border-slate-100 flex justify-between items-center bg-slate-50/50">
           <div className="flex items-center gap-3">
              <div className="p-2 bg-blue-100 text-blue-600 rounded-xl">
                <Database size={20} />
              </div>
              <div>
-               <h3 className="text-lg font-black text-slate-900">接入数据库概览</h3>
-               <p className="text-[10px] text-slate-500 font-bold uppercase tracking-widest">Database Infrastructure</p>
+               <h3 className="text-lg font-black text-slate-900">数据库与数据源</h3>
+               <p className="text-[10px] text-slate-500 font-bold uppercase tracking-widest">Data provenance</p>
              </div>
           </div>
-          <button onClick={() => setActiveModal('none')} className="p-2 hover:bg-slate-100 rounded-full transition-colors"><X size={18} className="text-slate-400" /></button>
+          <button aria-label="关闭数据库说明" onClick={() => setActiveModal('none')} className="p-2 hover:bg-slate-100 rounded-full transition-colors"><X size={18} className="text-slate-400" /></button>
         </div>
-        <div className="p-6">
+        <div className="p-6 overflow-y-auto">
           <div className="grid gap-3">
             {DATABASES.map((db, i) => (
-              <div key={i} className="flex items-center justify-between p-3 rounded-xl border border-slate-100 hover:border-blue-200 hover:bg-blue-50/30 transition-all group">
+              <div key={i} className="flex flex-col gap-3 p-3 rounded-xl border border-slate-100 hover:border-blue-200 hover:bg-blue-50/30 transition-all group sm:flex-row sm:items-center sm:justify-between">
                  <div className="flex items-center gap-4">
                     <span className={`px-2 py-1 rounded-md text-[10px] font-black w-20 text-center ${db.color}`}>{db.name}</span>
                     <div>
                        <p className="text-sm font-bold text-slate-700">{db.type}</p>
-                       <p className="text-[10px] text-slate-400">上次更新: 2026-02-15</p>
+                       <p className="text-[10px] text-slate-400">分析时实时查询，不保存整库副本</p>
                     </div>
                  </div>
-                 <div className="text-right">
+                 <div className="text-left sm:text-right">
                     <p className="text-base font-black text-slate-900">{db.count}</p>
-                    <div className="text-[9px] text-green-500 font-bold flex items-center justify-end gap-1">
-                      <div className="w-1.5 h-1.5 rounded-full bg-green-500 animate-pulse" /> Active
+                    <div className={`text-[9px] font-bold flex items-center gap-1 sm:justify-end ${db.active ? 'text-green-600' : 'text-slate-400'}`}>
+                      <div className={`w-1.5 h-1.5 rounded-full ${db.active ? 'bg-green-500' : 'bg-slate-300'}`} />
+                      {db.active ? "已接入" : "仅参考"}
                     </div>
                  </div>
               </div>
@@ -298,7 +647,7 @@ const App: React.FC = () => {
           </div>
           <div className="mt-6 p-3 bg-slate-50 rounded-xl text-[10px] text-slate-500 leading-relaxed flex gap-2">
              <Info className="shrink-0 text-blue-500" size={14} />
-             所有数据库连接均通过加密通道进行。商业化筛选项目拥有高级 API 访问权限。
+             当前分析使用 UniProt、RCSB PDB、ChEMBL、PubChem 等公开接口。请以报告中的数据来源和限制说明为准。
           </div>
         </div>
       </div>
@@ -308,7 +657,7 @@ const App: React.FC = () => {
   const AboutModal = () => (
     <div className="fixed inset-0 z-[100] flex items-center justify-center p-4">
       <div className="absolute inset-0 bg-slate-900/40 backdrop-blur-sm" onClick={() => setActiveModal('none')} />
-      <div className="bg-white rounded-3xl w-full max-w-2xl shadow-2xl relative overflow-hidden animate-in fade-in zoom-in-95 duration-200">
+      <div role="dialog" aria-modal="true" aria-label="关于平台" className="bg-white rounded-2xl w-full max-w-2xl max-h-[90vh] shadow-2xl relative overflow-auto animate-in fade-in zoom-in-95 duration-200">
         <div className="h-24 gene-gradient relative">
            <div className="absolute -bottom-6 left-8 p-3 bg-white rounded-xl shadow-lg">
               <Dna size={28} className="text-blue-600" />
@@ -320,30 +669,30 @@ const App: React.FC = () => {
            
            <div className="space-y-6 text-slate-600 text-sm leading-relaxed">
               <p>
-                方舟智药是一个<strong>以基因为统一入口</strong>的集成化、自动化、智能化药物筛选与验证平台。
+                方舟智药是一个<strong>以靶标基因为统一入口</strong>的集成化计算药物筛选与证据评估平台。
               </p>
-              <div className="grid grid-cols-2 gap-4">
+              <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
                  <div className="p-4 bg-slate-50 rounded-xl border border-slate-100">
                     <h4 className="font-bold text-slate-900 mb-2 text-xs flex items-center gap-2"><Cpu size={14}/> 核心技术</h4>
                     <ul className="text-[10px] space-y-1 text-slate-500">
-                       <li>• Google Gemini AI</li>
-                       <li>• PubChem PUG REST API</li>
-                       <li>• AlphaFold2 & AutoDock Vina</li>
+                       <li>• 大语言模型辅助解释 ({health?.deepseek_configured ? '已配置' : '本地规则回退'})</li>
+                       <li>• UniProt / ChEMBL / PubChem</li>
+                       <li>• P2Rank / fpocket / AutoDock Vina</li>
                     </ul>
                  </div>
                  <div className="p-4 bg-slate-50 rounded-xl border border-slate-100">
                     <h4 className="font-bold text-slate-900 mb-2 text-xs flex items-center gap-2"><Globe size={14}/> 愿景</h4>
                     <p className="text-[10px] text-slate-500">
-                       构建可复用、可扩展的标准化药物发现流水线。
+                       构建可复用、可扩展、可验证的计算药物发现流程。
                     </p>
                  </div>
               </div>
               <p className="text-[10px] text-slate-400 pt-4 border-t border-slate-100">
-                 版本: v2.4.0 (Functionality Complete) | 开发团队: 方舟智药项目组
+                 版本: v3.0.0 (Computation Backend) | 开发团队: 方舟智药项目组
               </p>
            </div>
         </div>
-        <button onClick={() => setActiveModal('none')} className="absolute top-4 right-4 p-2 bg-white/20 hover:bg-white/40 text-white rounded-full backdrop-blur-md transition-colors">
+        <button aria-label="关闭平台说明" onClick={() => setActiveModal('none')} className="absolute top-4 right-4 p-2 bg-white/20 hover:bg-white/40 text-white rounded-full backdrop-blur-md transition-colors">
            <X size={18} />
         </button>
       </div>
@@ -359,19 +708,19 @@ const App: React.FC = () => {
       {/* 顶部导航 */}
       <header className="sticky top-0 z-50 bg-white/90 backdrop-blur-md border-b border-slate-200 shadow-sm">
         <div className="max-w-[1600px] mx-auto px-6 h-14 flex items-center justify-between">
-          <div className="flex items-center gap-3 group cursor-pointer" onClick={() => {setResult(null); setCurrentStep(AnalysisStep.IDLE);}}>
+          <div className="flex items-center gap-3 group cursor-pointer" onClick={handleReturnHome}>
             <div className="w-8 h-8 gene-gradient rounded-lg flex items-center justify-center text-white shadow-md shadow-blue-200 group-hover:scale-105 transition-transform">
               <Dna size={18} />
             </div>
             <div>
               <h1 className="font-bold text-base tracking-tight leading-none">方舟智药 <span className="text-blue-600 font-black italic">ARK</span></h1>
-              <p className="text-[9px] text-slate-400 font-bold uppercase tracking-widest mt-0.5">Intelligent Drug Discovery</p>
+              <p className="mt-0.5 hidden text-[9px] font-bold uppercase tracking-widest text-slate-400 sm:block">Intelligent Drug Discovery</p>
             </div>
           </div>
 
           <div className="hidden md:flex items-center bg-slate-100 rounded-full p-1 gap-1">
             <button 
-              onClick={() => {setResult(null); setCurrentStep(AnalysisStep.IDLE);}}
+              onClick={handleReturnHome}
               className="text-[11px] font-bold text-slate-700 bg-white shadow-sm rounded-full px-4 py-1.5 hover:text-blue-600 transition-all"
             >
               筛选控制台
@@ -390,14 +739,59 @@ const App: React.FC = () => {
             </button>
           </div>
 
-          <div className="flex items-center gap-4">
-             <div className="flex items-center gap-2 px-3 py-1 bg-slate-50 rounded-md border border-slate-200">
+          <div className="flex items-center gap-2 sm:gap-4">
+             <div
+               className="flex items-center gap-2 px-3 py-1 bg-slate-50 rounded-md border border-slate-200"
+               title={health ? `Vina: ${health.tools.vina ? '可用' : '缺失'}；P2Rank: ${health.tools.p2rank ? '可用' : '缺失'}` : '正在检查后端服务'}
+             >
                 <Server size={12} className="text-slate-400" />
-                <span className="text-[10px] font-bold text-slate-500">Node: H100-Cluster-04</span>
-                <div className="w-1.5 h-1.5 rounded-full bg-green-500 animate-pulse"></div>
+                <span className="whitespace-nowrap text-[10px] font-bold text-slate-500">
+                  {healthStatus === 'online' ? 'API 在线' : healthStatus === 'checking' ? 'API 检查中' : 'API 离线'}
+                </span>
+                <div className={`w-1.5 h-1.5 rounded-full ${healthStatus === 'online' ? 'bg-green-500 animate-pulse' : healthStatus === 'checking' ? 'bg-amber-400' : 'bg-red-500'}`}></div>
              </div>
+             <button
+               type="button"
+               aria-label="打开移动导航"
+               aria-expanded={mobileMenuOpen}
+               onClick={() => setMobileMenuOpen(open => !open)}
+               className="rounded-lg p-2 text-slate-500 hover:bg-slate-100 md:hidden"
+             >
+               {mobileMenuOpen ? <X size={16} /> : <Menu size={16} />}
+             </button>
           </div>
         </div>
+        {mobileMenuOpen && (
+          <div className="absolute right-4 top-14 z-50 w-44 overflow-hidden rounded-xl border border-slate-200 bg-white p-1 shadow-xl md:hidden">
+            <button
+              type="button"
+              onClick={handleReturnHome}
+              className="w-full rounded-lg px-3 py-2 text-left text-xs font-bold text-slate-700 hover:bg-slate-50"
+            >
+              筛选控制台
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setActiveModal('databases');
+                setMobileMenuOpen(false);
+              }}
+              className="w-full rounded-lg px-3 py-2 text-left text-xs font-bold text-slate-700 hover:bg-slate-50"
+            >
+              数据库概览
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setActiveModal('about');
+                setMobileMenuOpen(false);
+              }}
+              className="w-full rounded-lg px-3 py-2 text-left text-xs font-bold text-slate-700 hover:bg-slate-50"
+            >
+              关于平台
+            </button>
+          </div>
+        )}
       </header>
 
       <div className="max-w-[1600px] mx-auto px-6 py-6 grid grid-cols-1 lg:grid-cols-12 gap-6">
@@ -408,7 +802,7 @@ const App: React.FC = () => {
             <h3 className="text-xs font-black text-slate-400 uppercase tracking-widest mb-3 flex items-center gap-2">
               <Search size={12} /> 启动新筛选
             </h3>
-            <form onSubmit={(e) => { e.preventDefault(); if(input) runPipeline(input.toUpperCase()); }} className="space-y-3">
+            <form onSubmit={(e) => { e.preventDefault(); if(input && !isRunning) runPipeline(input.toUpperCase()); }} className="space-y-3">
               <div className="relative">
                 <input 
                   type="text" 
@@ -417,13 +811,17 @@ const App: React.FC = () => {
                   placeholder="输入 Gene Symbol (如 EGFR)..."
                   className="w-full pl-3 pr-10 py-2.5 bg-slate-50 border border-slate-200 rounded-xl focus:ring-2 focus:ring-blue-500 outline-none transition-all text-sm font-medium"
                 />
-                <button type="submit" className="absolute right-2 top-1/2 -translate-y-1/2 text-blue-600 hover:scale-110 transition-transform">
-                  <ArrowRight size={16} />
+                <button
+                  type="submit"
+                  disabled={isRunning || !input.trim()}
+                  className="absolute right-2 top-1/2 -translate-y-1/2 text-blue-600 hover:scale-110 transition-transform disabled:cursor-not-allowed disabled:text-slate-300 disabled:hover:scale-100"
+                >
+                  {isRunning ? <Loader2 size={16} className="animate-spin" /> : <ArrowRight size={16} />}
                 </button>
               </div>
               <div className="flex flex-wrap gap-1.5">
                 {['KRAS', 'EGFR', 'TP53', 'BRCA1'].map(g => (
-                  <button key={g} onClick={() => setInput(g)} className="text-[10px] font-bold px-2 py-1 bg-slate-100 text-slate-500 rounded-md hover:bg-blue-50 hover:text-blue-600 transition-colors">{g}</button>
+                  <button key={g} type="button" disabled={isRunning} onClick={() => setInput(g)} className="text-[10px] font-bold px-2 py-1 bg-slate-100 text-slate-500 rounded-md hover:bg-blue-50 hover:text-blue-600 transition-colors disabled:cursor-not-allowed disabled:opacity-50">{g}</button>
                 ))}
               </div>
             </form>
@@ -438,22 +836,40 @@ const App: React.FC = () => {
                 <p className="text-[10px] text-slate-400 text-center py-4">暂无历史记录</p>
               ) : (
                 history.map((h, i) => (
-                  <button 
-                    key={i} 
-                    onClick={() => {setResult(h); setSelectedCandidate(h.candidates[0]); setSystemLogs([]);}}
-                    className="w-full flex items-center justify-between p-2.5 rounded-xl hover:bg-slate-50 border border-transparent hover:border-slate-100 transition-all text-left group"
+                  <div 
+                    key={h.jobId || `${h.gene.symbol}-${h.timestamp || i}`} 
+                    className="w-full flex items-center justify-between p-2 rounded-xl hover:bg-slate-50/80 border border-transparent hover:border-slate-100 transition-all group text-left"
                   >
-                    <div className="flex items-center gap-3">
-                      <div className="w-8 h-8 rounded-lg bg-blue-50 flex items-center justify-center text-blue-600 font-bold text-xs group-hover:bg-blue-600 group-hover:text-white transition-colors shadow-sm">
+                    <button 
+                      onClick={() => openHistoryResult(h)}
+                      className="flex-1 flex items-center gap-3 text-left overflow-hidden min-w-0"
+                    >
+                      <div className="w-8 h-8 rounded-lg bg-blue-50 flex items-center justify-center text-blue-600 font-bold text-xs group-hover:bg-blue-600 group-hover:text-white transition-colors shadow-sm shrink-0">
                         {h.gene.symbol[0]}
                       </div>
-                      <div>
-                        <p className="text-xs font-bold text-slate-700 group-hover:text-blue-700">{h.gene.symbol}</p>
-                        <p className="text-[9px] text-slate-400">{new Date(h.timestamp || Date.now()).toLocaleDateString()}</p>
+                      <div className="min-w-0 flex-1">
+                        <div className="flex items-center gap-2">
+                          <p className="text-xs font-bold text-slate-700 group-hover:text-blue-700 truncate">{h.gene.symbol}</p>
+                          {h.validation?.passed && (
+                            <span className="shrink-0 rounded bg-green-50 px-1 py-0.5 text-[8px] font-bold text-green-600">重对接验证通过</span>
+                          )}
+                        </div>
+                        <p className="truncate text-[9px] text-slate-400">
+                          {h.pdbId || '结构未记录'} · {h.candidates?.length || 0} 个候选 · {new Date(h.timestamp || Date.now()).toLocaleString('zh-CN', { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' })}
+                        </p>
                       </div>
+                    </button>
+                    <div className="flex items-center gap-1.5 pl-2 shrink-0">
+                      <button
+                        onClick={(e) => deleteHistoryItem(i, e)}
+                        className="p-1 px-1.5 rounded-lg text-slate-400 hover:text-red-500 hover:bg-red-50 transition-colors opacity-100 sm:opacity-0 sm:group-hover:opacity-100 focus:opacity-100"
+                        title="删除记录"
+                      >
+                        <Trash2 size={11} />
+                      </button>
+                      <ChevronRight size={12} className="text-slate-300 group-hover:text-slate-400 transition-colors" />
                     </div>
-                    <ChevronRight size={12} className="text-slate-300" />
-                  </button>
+                  </div>
                 ))
               )}
             </div>
@@ -462,17 +878,6 @@ const App: React.FC = () => {
 
         {/* 主内容区 */}
         <main className="lg:col-span-9 space-y-6">
-          {/* Error Banner */}
-          {error && (
-            <div className="mb-6 p-4 bg-red-50 border border-red-200 rounded-xl flex items-center gap-3 text-red-700 animate-in fade-in slide-in-from-top-4">
-              <AlertCircle size={20} className="shrink-0" />
-              <div>
-                <p className="font-bold text-sm">发生错误</p>
-                <p className="text-xs opacity-90">{error}</p>
-              </div>
-              <button onClick={() => setError(null)} className="ml-auto p-1 hover:bg-red-100 rounded-full"><X size={16} /></button>
-            </div>
-          )}
           
           {/* 状态指示器与日志 (Side-by-Side on Desktop) */}
           {currentStep !== AnalysisStep.IDLE && (
@@ -484,9 +889,22 @@ const App: React.FC = () => {
                         <h2 className="text-lg font-black text-slate-900 flex items-center gap-2">
                            <Activity size={18} className="text-blue-600" /> {STEP_LABELS[currentStep]}
                         </h2>
-                        <p className="text-[10px] text-slate-400 font-medium">Pipeline: Standard Automated Screening v2.4 (Fully Integrated)</p>
+                        <p className="text-[10px] text-slate-400 font-medium">Computational Pipeline v3.0</p>
                       </div>
-                      <span className="text-2xl font-black text-blue-600">{progress}%</span>
+                      <div className="flex items-center gap-3">
+                        {isRunning && currentJobId && (
+                          <button
+                            type="button"
+                            onClick={handleCancelAnalysis}
+                            disabled={isCancelling}
+                            className="flex items-center gap-1.5 rounded-lg border border-red-200 bg-red-50 px-2.5 py-1.5 text-[10px] font-bold text-red-600 hover:bg-red-100 disabled:opacity-50"
+                          >
+                            <X size={12} />
+                            {isCancelling ? "取消中" : "取消任务"}
+                          </button>
+                        )}
+                        <span className="text-2xl font-black text-blue-600">{progress}%</span>
+                      </div>
                    </div>
                    <div className="h-1.5 bg-slate-100 rounded-full overflow-hidden mb-6">
                       <div className="h-full bg-blue-600 rounded-full transition-all duration-1000 ease-out" style={{ width: `${progress}%` }} />
@@ -524,70 +942,101 @@ const App: React.FC = () => {
             </div>
           )}
 
+          {error && (
+            <div className="rounded-2xl border border-red-200 bg-red-50 p-5 text-red-800 shadow-sm">
+              <div className="flex items-start gap-3">
+                <AlertCircle size={18} className="mt-0.5 shrink-0" />
+                <div className="min-w-0 flex-1">
+                  <h3 className="text-sm font-black">计算任务未完成</h3>
+                  <p className="mt-1 break-words text-xs leading-relaxed">{error}</p>
+                  <div className="mt-3 flex flex-wrap gap-2">
+                    <button
+                      type="button"
+                      onClick={() => lastGeneSymbol && runPipeline(lastGeneSymbol)}
+                      disabled={isRunning}
+                      className="rounded-lg bg-red-600 px-3 py-1.5 text-[10px] font-bold text-white hover:bg-red-700 disabled:opacity-50"
+                    >
+                      重试任务
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setError(null);
+                        setCurrentStep(AnalysisStep.IDLE);
+                        setProgress(0);
+                      }}
+                      className="rounded-lg border border-red-200 bg-white px-3 py-1.5 text-[10px] font-bold text-red-700 hover:bg-red-100"
+                    >
+                      关闭提示
+                    </button>
+                  </div>
+                </div>
+              </div>
+            </div>
+          )}
+
           {result ? (
             <div className="space-y-6 animate-in fade-in slide-in-from-bottom-8 duration-700">
               
               {/* 第一行: 蛋白质视图与基本面 (Compact Height) */}
-              <div className="grid grid-cols-1 xl:grid-cols-2 gap-6">
+              <div className="grid grid-cols-1 xl:grid-cols-2 gap-6 items-stretch">
                 
-                {/* 3D Viewer Mock */}
-                <div className="bg-slate-950 rounded-3xl aspect-video xl:aspect-auto xl:h-[420px] relative overflow-hidden group shadow-xl">
-                   <img 
-                     src={result.structureUrl} 
-                     className={`w-full h-full object-cover transition-all duration-[1.5s] ease-in-out ${activePocketIndex % 2 === 0 ? 'scale-105 opacity-60' : 'scale-110 opacity-50'}`} 
-                     style={{ transformOrigin: activePocketIndex === 0 ? 'center' : activePocketIndex === 1 ? 'top left' : 'bottom right' }}
-                   />
-                   
-                   {/* Overlay Markers simulating pocket selection */}
-                   <div className="absolute inset-0 pointer-events-none">
-                     {activePocketIndex === 0 && <div className="absolute top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 w-32 h-32 border-2 border-blue-500/50 rounded-full animate-ping" />}
-                     {activePocketIndex === 1 && <div className="absolute top-1/3 left-1/3 w-24 h-24 border-2 border-green-500/50 rounded-full animate-ping" />}
-                     {activePocketIndex === 2 && <div className="absolute bottom-1/3 right-1/4 w-20 h-20 border-2 border-purple-500/50 rounded-full animate-ping" />}
-                   </div>
+                {/* 3D Viewer */}
+                <div className="bg-slate-950 rounded-3xl overflow-hidden shadow-xl min-h-[400px] xl:min-h-[500px] h-full flex flex-col border border-slate-800">
+                  {/* Header (Solid background, not overlaid) */}
+                  <div className="bg-slate-900 p-4 border-b border-slate-800 flex justify-between items-center z-10 relative">
+                     <div className="flex items-center gap-3">
+                        <h4 className="text-white font-black text-sm flex items-center gap-2"><Box size={14} className="text-blue-400" /> 交互式结构解析</h4>
+                        <div className="h-4 w-px bg-slate-700 hidden sm:block"></div>
+                        <div className="hidden sm:flex gap-3">
+                           <div className="text-[10px] font-bold text-slate-400">Source <span className="text-slate-200 ml-1">{result.complexStructureUrl ? `Vina complex (${result.pdbId})` : result.pdbId ? `RCSB PDB (${result.pdbId})` : 'AlphaFold Prediction'}</span></div>
+                           <div className="text-[10px] font-bold text-slate-400">Quality <span className="text-green-400 ml-1">{result.pdbId ? 'Experimental' : 'In Silico'}</span></div>
+                        </div>
+                     </div>
+                     <button 
+                       onClick={handleExternalLink}
+                       className="w-8 h-8 rounded-full bg-slate-800 flex items-center justify-center text-slate-300 hover:bg-slate-700 hover:text-white transition-colors flex-shrink-0"
+                       title="查看外部数据库原始记录"
+                     >
+                        <ExternalLink size={14} />
+                     </button>
+                  </div>
 
-                   <div className="absolute inset-0 bg-gradient-to-t from-slate-950 via-transparent to-slate-900/40 p-6 flex flex-col justify-between pointer-events-none">
-                      <div className="flex justify-between items-start pointer-events-auto">
-                         <div className="bg-white/5 backdrop-blur-xl border border-white/10 p-3 rounded-xl">
-                            <h4 className="text-white font-black text-xs mb-1.5 flex items-center gap-2"><Box size={12} className="text-blue-400" /> 交互式结构解析</h4>
-                            <div className="flex gap-4">
-                               <div className="text-[9px] font-bold text-white/60">Source <span className="text-white ml-1">{result.pdbId ? `RCSB PDB (${result.pdbId})` : 'AlphaFold2 Prediction'}</span></div>
-                               <div className="text-[9px] font-bold text-white/60">Quality <span className="text-green-400 ml-1">{result.pdbId ? 'Experimental' : 'In Silico'}</span></div>
-                            </div>
-                         </div>
-                         <button 
-                           onClick={handleExternalLink}
-                           className="w-8 h-8 rounded-full bg-white/5 backdrop-blur-md flex items-center justify-center text-white hover:bg-white/10 transition-colors"
-                           title="查看外部数据库原始记录"
-                         >
-                            <ExternalLink size={14} />
-                         </button>
-                      </div>
+                  {/* 3D Viewer Area (Takes remaining space) */}
+                  <div className="flex-1 relative min-h-[300px]">
+                    <ProteinViewer
+                      pdbId={result.pdbId}
+                      uniprotId={result.gene.uniprotId}
+                      customStructureUrl={result.complexStructureUrl}
+                    />
+                  </div>
 
-                      <div className="space-y-3 pointer-events-auto">
-                         <div className="flex gap-2">
+                  {/* Footer Controls (Solid background, not overlaid) */}
+                  <div className="bg-slate-900 p-4 border-t border-slate-800 z-10 relative">
+                     <div className="flex flex-col gap-3">
+                         <div className="flex flex-wrap gap-2">
                             {result.pockets.map((p, idx) => (
                               <button 
                                 key={idx} 
                                 onClick={() => setActivePocketIndex(idx)}
-                                className={`px-2.5 py-1 rounded-md text-[9px] font-black border transition-all ${activePocketIndex === idx ? 'bg-blue-600 border-blue-500 text-white shadow-lg shadow-blue-500/30' : 'bg-white/5 border-white/10 text-white/60 hover:text-white hover:bg-white/10'}`}
+                                className={`px-3 py-1.5 rounded-lg text-xs font-black border transition-all ${activePocketIndex === idx ? 'bg-blue-600 border-blue-500 text-white shadow-lg shadow-blue-500/20' : 'bg-slate-800 border-slate-700 text-slate-400 hover:text-slate-200 hover:bg-slate-700'}`}
                               >
                                 {p}
                               </button>
                             ))}
                          </div>
-                         <div className="min-h-[40px]">
-                           <p className="text-white/50 text-[10px] font-medium max-w-sm leading-relaxed animate-in fade-in slide-in-from-left-2 duration-300" key={activePocketIndex}>
-                             {activePocketIndex === 0 && "Site-1: 主要 ATP 结合口袋。体积 420 Å³，疏水性强，适合小分子抑制剂结合。"}
-                             {activePocketIndex === 1 && "Site-2: 变构调节位点。位于蛋白质 C 末端，可诱导构象改变。"}
-                             {activePocketIndex === 2 && "Site-3: 表面浅层口袋。适合大分子或肽类药物设计，亲水性较高。"}
+                         <div className="bg-slate-950 p-3 rounded-xl border border-slate-800 min-h-[60px] flex items-center">
+                           <p className="text-slate-300 text-xs font-medium leading-relaxed" key={activePocketIndex}>
+                              {result.pocketDetails?.[activePocketIndex]?.description ||
+                                "该口袋来自后端结构分析任务；详细坐标与残基信息可在报告中查看。"}
                            </p>
                          </div>
-                      </div>
-                   </div>
+                     </div>
+                  </div>
                 </div>
 
                 {/* 靶标详情卡 (Refined Padding) */}
-                <div className="bg-white rounded-3xl border border-slate-200 p-6 xl:p-8 shadow-sm flex flex-col">
+                <div className="bg-white rounded-3xl border border-slate-200 p-6 xl:p-8 shadow-sm flex flex-col h-full">
                    <div className="mb-6">
                       <div className="flex items-center justify-between mb-2">
                         <span className="px-2.5 py-0.5 bg-blue-50 text-blue-600 rounded-full text-[9px] font-black uppercase tracking-widest border border-blue-100">Target Profile</span>
@@ -613,36 +1062,160 @@ const App: React.FC = () => {
                       </div>
 
                       <div className="space-y-1.5">
-                         <p className="text-[9px] font-bold text-slate-400 uppercase tracking-widest flex items-center gap-1.5"><Info size={10}/> 疾病关联与证据</p>
+                         <p className="text-[9px] font-bold text-slate-400 uppercase tracking-widest flex items-center gap-1.5"><Info size={10}/> UniProt 疾病关联注释</p>
                          <div className="flex flex-wrap gap-1.5">
                             {result.gene.diseaseAssociation.slice(0, 5).map(d => (
                               <span key={d} className="px-2 py-0.5 bg-red-50 text-red-600 border border-red-100 rounded text-[10px] font-bold">{d}</span>
                             ))}
                          </div>
+                          <p className="text-[9px] leading-relaxed text-slate-400">
+                            疾病名称来自 UniProt 注释，表示数据库记录的关联信息，不等同于本项目验证的因果关系。
+                          </p>
                       </div>
 
                       <div className="p-4 bg-blue-50/50 rounded-2xl border border-blue-100/50 italic text-slate-600 text-xs leading-relaxed max-h-32 overflow-y-auto custom-scrollbar">
                         “{result.summary}”
                       </div>
+
+                      {(result.validation || result.structureReason) && (
+                        <div className="grid gap-2">
+                          {result.validation && (
+                            <div className={`rounded-xl border p-3 text-[10px] ${result.validation.passed ? 'border-green-200 bg-green-50 text-green-800' : 'border-amber-200 bg-amber-50 text-amber-800'}`}>
+                              <div className="flex items-center justify-between gap-3">
+                                <span className="font-black">共晶配体重新对接</span>
+                                <span className="font-bold">
+                                  {result.validation.passed
+                                    ? "协议通过"
+                                    : result.validation.status === "not_available"
+                                      ? "无对照配体"
+                                      : "需谨慎解释"}
+                                </span>
+                              </div>
+                              <p className="mt-1 leading-relaxed">
+                                {result.validation.rmsd != null
+                                  ? `RMSD ${result.validation.rmsd.toFixed(2)} Å，对照 Vina ${result.validation.vinaScore?.toFixed(2) ?? "N/A"} kcal/mol。`
+                                  : result.validation.notes}
+                              </p>
+                            </div>
+                          )}
+                          {result.structureReason && (
+                            <div className="rounded-xl border border-slate-200 bg-slate-50 p-3 text-[10px] text-slate-600">
+                              <span className="font-black text-slate-800">结构适用性评分 {result.structureScore?.toFixed(2) ?? "N/A"}</span>
+                              <p className="mt-1 leading-relaxed">{result.structureReason}</p>
+                            </div>
+                          )}
+                        </div>
+                      )}
                    </div>
                 </div>
               </div>
 
+              {/* 优先候选化合物的二维结构展示 */}
+              {selectedCandidate && (
+                <div className="bg-white rounded-3xl border border-slate-200 shadow-sm overflow-hidden flex flex-col md:flex-row relative">
+                  <div className="absolute top-0 right-0 p-6 opacity-5 pointer-events-none">
+                    <Microscope size={120} />
+                  </div>
+                  
+                  {/* 2D Image Area */}
+                  <div className="w-full md:w-1/3 bg-slate-50/50 border-b md:border-b-0 md:border-r border-slate-100 p-8 flex flex-col items-center justify-center relative group min-h-[240px]">
+                    <div className="absolute inset-0 bg-[url('data:image/svg+xml;base64,PHN2ZyB3aWR0aD0iMjAiIGhlaWdodD0iMjAiIHhtbG5zPSJodHRwOi8vd3d3LnczLm9yZy8yMDAwL3N2ZyI+PGNpcmNsZSBjeD0iMiIgY3k9IjIiIHI9IjEiIGZpbGw9IiNlMmU4ZjAiLz48L3N2Zz4=')] opacity-50" />
+                    <div className="absolute top-4 left-4 z-20">
+                      <span className="px-3 py-1.5 bg-white border border-slate-200 rounded-lg text-[10px] font-black text-slate-600 uppercase tracking-widest shadow-sm flex items-center gap-1.5">
+                        <Layers size={14} className="text-blue-600"/> 2D Structure
+                      </span>
+                    </div>
+                    {selectedCandidate.imageUrl ? (
+                      <img 
+                        src={selectedCandidate.imageUrl} 
+                        alt={selectedCandidate.name} 
+                        className="w-full h-48 object-contain mix-blend-multiply relative z-10 group-hover:scale-110 transition-transform duration-500" 
+                      />
+                    ) : (
+                      <div className="h-48 flex flex-col items-center justify-center text-slate-300 relative z-10">
+                        <Box size={32} className="mb-2 opacity-50"/>
+                        <span className="text-xs font-bold">暂无 2D 结构图</span>
+                      </div>
+                    )}
+                  </div>
+                  
+                  {/* Compound Details */}
+                  <div className="w-full md:w-2/3 p-8 flex flex-col justify-center relative z-10">
+                    <div className="flex flex-wrap items-center gap-3 mb-4">
+                      <span className="px-3 py-1 bg-blue-50 text-blue-600 rounded-full text-[10px] font-black uppercase tracking-widest border border-blue-100">
+                        优先候选化合物
+                      </span>
+                      {selectedCandidate.cid && (
+                        <span className="flex items-center gap-1.5 px-3 py-1 bg-green-50 text-green-600 border border-green-100 rounded-full text-[10px] font-bold">
+                          <CheckCircle2 size={12} /> PubChem 理化性质
+                        </span>
+                      )}
+                      <span className="px-3 py-1 bg-slate-100 text-slate-500 rounded-full text-[10px] font-bold border border-slate-200">
+                        {selectedCandidate.source}
+                      </span>
+                    </div>
+                    
+                    <h2 className="text-3xl font-black text-slate-900 mb-1">{selectedCandidate.name}</h2>
+                    <p className="text-sm font-mono text-slate-400 mb-6">{selectedCandidate.id}</p>
+                    
+                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-6 mb-6">
+                      <div>
+                        <p className="text-[10px] font-bold text-slate-400 uppercase mb-1 flex items-center gap-1"><Target size={10}/> Vina 对接评分</p>
+                        <p className="text-2xl font-black text-blue-600">{selectedCandidate.affinityScore.toFixed(2)} <span className="text-xs text-slate-400 font-normal">kcal/mol</span></p>
+                      </div>
+                      <div>
+                        <p className="text-[10px] font-bold text-slate-400 uppercase mb-1">Molecular Weight</p>
+                        <p className="text-2xl font-black text-slate-700">{selectedCandidate.properties?.mw?.toFixed(1) ?? 'N/A'} <span className="text-xs text-slate-400 font-normal">Da</span></p>
+                      </div>
+                      <div>
+                        <p className="text-[10px] font-bold text-slate-400 uppercase mb-1">LogP</p>
+                        <p className="text-2xl font-black text-slate-700">{selectedCandidate.properties?.logP?.toFixed(2) ?? 'N/A'}</p>
+                      </div>
+                      <div>
+                        <p className="text-[10px] font-bold text-slate-400 uppercase mb-1">TPSA</p>
+                        <p className="text-2xl font-black text-slate-700">{selectedCandidate.properties?.tpsa?.toFixed(1) ?? 'N/A'} <span className="text-xs text-slate-400 font-normal">Å²</span></p>
+                      </div>
+                    </div>
+
+                    <div className="space-y-3">
+                      <div className="grid gap-3 md:grid-cols-2">
+                        <div className="rounded-xl border border-emerald-100 bg-emerald-50/60 p-4">
+                          <p className="mb-1.5 text-[10px] font-bold uppercase tracking-widest text-emerald-700">ChEMBL 实验活性</p>
+                          <p className="text-xs leading-relaxed text-slate-600">
+                            {formatActivityEvidence(selectedCandidate)}
+                          </p>
+                        </div>
+                        <div className="rounded-xl border border-blue-100 bg-blue-50/60 p-4">
+                          <p className="mb-1.5 text-[10px] font-bold uppercase tracking-widest text-blue-700">AutoDock Vina 分子对接</p>
+                          <p className="text-xs leading-relaxed text-slate-600">
+                            {formatDockingEvidence(selectedCandidate)}
+                          </p>
+                        </div>
+                      </div>
+                      <div className="rounded-xl border border-slate-200 bg-slate-50 p-4">
+                        <p className="mb-1.5 flex items-center gap-1.5 text-[10px] font-bold uppercase tracking-widest text-slate-500"><Zap size={12}/> 计算解释</p>
+                        <p className="text-xs leading-relaxed text-slate-600">{selectedCandidate.evidence}</p>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              )}
+
               {/* 第二行: 筛选结果与药化雷达图 */}
               <div className="grid grid-cols-1 xl:grid-cols-12 gap-6">
                 
-                {/* 候选分子列表 (More Dense) */}
+                {/* 候选化合物评估列表 */}
                 <div className="xl:col-span-8 bg-white rounded-3xl border border-slate-200 shadow-sm overflow-hidden flex flex-col">
                   <div className="px-6 py-4 border-b border-slate-100 flex items-center justify-between bg-slate-50/50">
                     <div>
-                      <h3 className="text-base font-black text-slate-900">候选药物筛选集</h3>
-                      <p className="text-[10px] text-slate-400 font-medium mt-0.5">筛选自 1.2M+ 分子库，依据 Docking 分数排序</p>
+                      <h3 className="text-base font-black text-slate-900">候选化合物评估集</h3>
+                      <p className="text-[10px] text-slate-400 font-medium mt-0.5">来自 ChEMBL 实验活性记录，依据 AutoDock Vina 结果重排</p>
                     </div>
                     <div className="flex gap-2">
                        <button 
-                         onClick={() => { setFilterVerified(!filterVerified); showToast(filterVerified ? "显示所有候选药物" : "仅显示已验证药物", "info"); }}
+                         onClick={() => { setFilterVerified(!filterVerified); showToast(filterVerified ? "显示全部候选化合物" : "仅显示具有 PubChem 理化性质的候选化合物", "info"); }}
                          className={`p-1.5 transition-colors ${filterVerified ? 'text-blue-600 bg-blue-100 rounded-lg' : 'text-slate-400 hover:text-slate-900'}`}
-                         title="过滤：仅显示 PubChem 验证数据"
+                         title="筛选：仅显示具有 PubChem 理化性质的候选化合物"
                        >
                          <Filter size={16} />
                        </button>
@@ -653,6 +1226,13 @@ const App: React.FC = () => {
                        >
                           <Download size={12} /> 导出
                        </button>
+                       <button
+                         onClick={handleReportDownload}
+                         className="flex items-center gap-1.5 px-3 py-1.5 bg-slate-900 text-white rounded-lg text-[10px] font-bold hover:bg-slate-700 transition-colors"
+                         title="打开 Markdown 分析报告"
+                       >
+                          <FileText size={12} /> 报告
+                       </button>
                     </div>
                   </div>
 
@@ -660,63 +1240,64 @@ const App: React.FC = () => {
                     <table className="w-full text-left">
                       <thead>
                         <tr className="border-b border-slate-50">
-                          <th className="px-6 py-3 text-[9px] font-black text-slate-400 uppercase tracking-widest">候选者 / ID</th>
+                          <th className="px-6 py-3 text-[9px] font-black text-slate-400 uppercase tracking-widest">候选化合物 / ID</th>
                           <th className="px-6 py-3 text-[9px] font-black text-slate-400 uppercase tracking-widest">来源库</th>
-                          <th className="px-6 py-3 text-[9px] font-black text-slate-400 uppercase tracking-widest text-center">Docking Score</th>
-                          <th className="px-6 py-3 text-[9px] font-black text-slate-400 uppercase tracking-widest">数据验证</th>
+                          <th className="px-6 py-3 text-[9px] font-black text-slate-400 uppercase tracking-widest text-center">Vina 对接评分</th>
+                          <th className="px-6 py-3 text-[9px] font-black text-slate-400 uppercase tracking-widest">数据来源</th>
                         </tr>
                       </thead>
                       <tbody className="divide-y divide-slate-50">
                         {displayedCandidates.length === 0 ? (
                            <tr>
                              <td colSpan={4} className="px-6 py-8 text-center text-xs text-slate-400 italic">
-                               无符合过滤条件的候选药物
+                               无符合筛选条件的候选化合物
                              </td>
                            </tr>
                         ) : (
                           displayedCandidates.map((c) => (
-                          <tr 
-                            key={c.id} 
-                            onClick={() => setSelectedCandidate(c)}
-                            className={`group cursor-pointer transition-all ${selectedCandidate?.id === c.id ? 'bg-blue-50/50' : 'hover:bg-slate-50'}`}
-                          >
-                            <td className="px-6 py-3.5">
-                              <div className="flex items-center gap-3">
-                                <div className={`w-1.5 h-8 rounded-full transition-all ${selectedCandidate?.id === c.id ? 'bg-blue-600 scale-y-100' : 'bg-slate-200 scale-y-50'}`} />
-                                <div>
-                                  <p className="text-xs font-black text-slate-800 group-hover:text-blue-600 transition-colors">{c.name}</p>
-                                  <p className="text-[9px] text-slate-400 font-mono mt-0.5">{c.id}</p>
+                            <tr 
+                              key={c.id} 
+                              onClick={() => setSelectedCandidate(c)}
+                              className={`group cursor-pointer transition-all ${selectedCandidate?.id === c.id ? 'bg-blue-50/50' : 'hover:bg-slate-50'}`}
+                            >
+                              <td className="px-6 py-3.5">
+                                <div className="flex items-center gap-3">
+                                  <div className={`w-1.5 h-8 rounded-full transition-all ${selectedCandidate?.id === c.id ? 'bg-blue-600 scale-y-100' : 'bg-slate-200 scale-y-50'}`} />
+                                  <div>
+                                    <p className="text-xs font-black text-slate-800 group-hover:text-blue-600 transition-colors">{c.name}</p>
+                                    <p className="text-[9px] text-slate-400 font-mono mt-0.5">{c.id}</p>
+                                  </div>
                                 </div>
-                              </div>
-                            </td>
-                            <td className="px-6 py-3.5">
-                               <span className={`px-2 py-0.5 rounded text-[9px] font-black border ${DATABASES.find(d => d.name === c.source)?.color || 'bg-slate-100'} border-black/5`}>
-                                  {c.source}
-                               </span>
-                            </td>
-                            <td className="px-6 py-3.5">
-                              <div className="flex flex-col items-center">
-                                <span className="text-xs font-black text-blue-600">{c.affinityScore.toFixed(2)}</span>
-                                <div className="w-10 h-1 bg-slate-100 rounded-full mt-1 overflow-hidden">
-                                  <div className="h-full bg-blue-600 rounded-full" style={{ width: `${Math.min(100, Math.abs(c.affinityScore) * 8)}%` }} />
+                              </td>
+                              <td className="px-6 py-3.5">
+                                 <span className={`px-2 py-0.5 rounded text-[9px] font-black border ${DATABASES.find(d => d.name === c.source)?.color || 'bg-slate-100'} border-black/5`}>
+                                    {c.source}
+                                 </span>
+                              </td>
+                              <td className="px-6 py-3.5">
+                                <div className="flex flex-col items-center">
+                                  <span className="text-xs font-black text-blue-600">{c.affinityScore.toFixed(2)}</span>
+                                  <div className="w-10 h-1 bg-slate-100 rounded-full mt-1 overflow-hidden">
+                                    <div className="h-full bg-blue-600 rounded-full" style={{ width: `${Math.min(100, Math.abs(c.affinityScore) * 8)}%` }} />
+                                  </div>
                                 </div>
-                              </div>
-                            </td>
-                            <td className="px-6 py-3.5">
-                               <div className="flex items-center gap-1.5">
-                                  {c.similarity > 0.9 ? (
-                                    <span className="flex items-center gap-1 px-1.5 py-0.5 bg-green-50 text-green-600 border border-green-100 rounded text-[9px] font-bold">
-                                      <CheckCircle2 size={10} /> PubChem Verified
-                                    </span>
-                                  ) : (
-                                    <span className="flex items-center gap-1 px-1.5 py-0.5 bg-amber-50 text-amber-600 border border-amber-100 rounded text-[9px] font-bold">
-                                      <Zap size={10} /> AI Estimated
-                                    </span>
-                                  )}
-                               </div>
-                            </td>
-                          </tr>
-                        )))}
+                              </td>
+                              <td className="px-6 py-3.5">
+                                 <div className="flex items-center gap-1.5">
+                                    {c.cid ? (
+                                      <span className="flex items-center gap-1 px-1.5 py-0.5 bg-green-50 text-green-600 border border-green-100 rounded text-[9px] font-bold">
+                                        <CheckCircle2 size={10} /> PubChem 理化性质
+                                      </span>
+                                    ) : (
+                                      <span className="flex items-center gap-1 px-1.5 py-0.5 bg-blue-50 text-blue-600 border border-blue-100 rounded text-[9px] font-bold">
+                                        <Database size={10} /> ChEMBL 实验活性
+                                      </span>
+                                    )}
+                                 </div>
+                              </td>
+                            </tr>
+                          ))
+                        )}
                       </tbody>
                     </table>
                   </div>
@@ -726,7 +1307,7 @@ const App: React.FC = () => {
                 <div className="xl:col-span-4 space-y-6">
                   <div className="bg-white rounded-3xl border border-slate-200 p-6 shadow-sm h-full flex flex-col">
                     <h3 className="text-xs font-black text-slate-400 uppercase tracking-widest mb-4 flex items-center gap-2">
-                       <Microscope size={12} /> 分子药化属性 (ADMET)
+                       <Microscope size={12} /> 分子理化性质与类药性
                     </h3>
                     
                     {selectedCandidate && selectedCandidate.properties ? (
@@ -735,8 +1316,8 @@ const App: React.FC = () => {
                            <h4 className="text-lg font-black text-slate-900">{selectedCandidate.name}</h4>
                            <div className="flex justify-center items-center gap-2 mt-0.5">
                              <p className="text-[10px] text-slate-400">Lipinski's Rule of Five</p>
-                             {selectedCandidate.similarity > 0.9 && (
-                               <span className="text-[9px] px-1 bg-blue-100 text-blue-700 rounded font-bold">Real Data</span>
+                             {selectedCandidate.cid && (
+                               <span className="text-[9px] px-1 bg-blue-100 text-blue-700 rounded font-bold">PubChem 理化性质</span>
                              )}
                            </div>
                         </div>
@@ -773,11 +1354,25 @@ const App: React.FC = () => {
                            ))}
                         </div>
 
-                        <div className="mt-6 pt-4 border-t border-slate-100">
-                           <p className="text-[9px] font-bold text-slate-400 mb-2 flex items-center gap-1.5 uppercase tracking-widest"><Zap size={10}/> AI 推荐逻辑</p>
-                           <p className="text-[10px] text-slate-600 leading-relaxed font-medium line-clamp-3 italic">
-                              “{selectedCandidate.evidence}”
-                           </p>
+                        <div className="mt-6 space-y-3 border-t border-slate-100 pt-4">
+                           <div>
+                             <p className="text-[9px] font-bold uppercase tracking-widest text-emerald-700">ChEMBL 实验活性</p>
+                             <p className="mt-1 text-[10px] leading-relaxed text-slate-600">
+                               {formatActivityEvidence(selectedCandidate)}
+                             </p>
+                           </div>
+                           <div>
+                             <p className="text-[9px] font-bold uppercase tracking-widest text-blue-700">AutoDock Vina 对接预测</p>
+                             <p className="mt-1 text-[10px] leading-relaxed text-slate-600">
+                               {formatDockingEvidence(selectedCandidate)}
+                             </p>
+                           </div>
+                           <div>
+                             <p className="flex items-center gap-1.5 text-[9px] font-bold uppercase tracking-widest text-slate-400"><Zap size={10}/> 计算解释</p>
+                             <p className="mt-1 line-clamp-3 text-[10px] leading-relaxed text-slate-600">
+                               {selectedCandidate.evidence}
+                             </p>
+                           </div>
                         </div>
                       </div>
                     ) : (
@@ -798,17 +1393,17 @@ const App: React.FC = () => {
                   </div>
                </div>
                <div className="text-center max-w-xl space-y-4">
-                  <h2 className="text-4xl font-black text-slate-900 tracking-tight">准备好发现下一个突破性药物了吗？</h2>
+                  <h2 className="max-w-2xl text-3xl font-black tracking-tight text-slate-900 sm:text-4xl">从靶标证据到候选化合物的可复现评估</h2>
                   <p className="text-slate-500 font-medium leading-relaxed">
-                    方舟智药通过整合 AlphaFold2 的蛋白质结构预测与大规模 AutoDock 虚拟筛选，为您提供从基因到候选药物的闭环科研支持。
+                    方舟智药整合 UniProt、RCSB PDB/AlphaFold DB、ChEMBL、PubChem 与 AutoDock Vina，生成可追溯的计算筛选证据与候选化合物分析报告。
                   </p>
                </div>
                
-               <div className="grid grid-cols-3 gap-8 w-full">
+               <div className="grid w-full grid-cols-1 gap-4 sm:grid-cols-3 sm:gap-8">
                   {[
-                    { icon: <Database />, title: 'PB 级数据检索', desc: '覆盖超过 5 亿个小分子的化学空间' },
-                    { icon: <Cpu />, title: '分布式算力', desc: '基于 H100 集群的高速对接计算' },
-                    { icon: <ShieldCheck />, title: '可验证性', desc: '每一个预测都附带文献与物理化学证据链' }
+                    { icon: <Database />, title: '公共数据联动', desc: 'UniProt、RCSB、ChEMBL 与 PubChem 实时接口' },
+                    { icon: <Cpu />, title: '本地可复现计算', desc: '口袋检测与 AutoDock Vina 对接均保留原始文件' },
+                    { icon: <ShieldCheck />, title: '结果边界清晰', desc: '区分实验测定活性、理化性质与计算对接评分' }
                   ].map((item, i) => (
                     <div key={i} className="bg-white p-6 rounded-3xl border border-slate-200 text-center space-y-3 shadow-sm hover:shadow-md transition-shadow">
                        <div className="w-10 h-10 bg-blue-50 text-blue-600 rounded-xl flex items-center justify-center mx-auto">{item.icon}</div>
@@ -835,15 +1430,15 @@ const App: React.FC = () => {
             <div className="space-y-2">
               <p className="text-[9px] font-black text-slate-900 uppercase tracking-widest">Resources</p>
               <div className="flex flex-col gap-1.5">
-                <a href="#" className="text-[10px] font-bold text-slate-400 hover:text-blue-600 transition-colors">Documentation</a>
-                <a href="#" className="text-[10px] font-bold text-slate-400 hover:text-blue-600 transition-colors">API Keys</a>
+                <a href="http://127.0.0.1:8000/docs" target="_blank" rel="noreferrer" className="text-[10px] font-bold text-slate-400 hover:text-blue-600 transition-colors">API Documentation</a>
+                <a href="/api/health" target="_blank" rel="noreferrer" className="text-[10px] font-bold text-slate-400 hover:text-blue-600 transition-colors">Backend Health</a>
               </div>
             </div>
             <div className="space-y-2">
               <p className="text-[9px] font-black text-slate-900 uppercase tracking-widest">Support</p>
               <div className="flex flex-col gap-1.5">
-                <a href="#" className="text-[10px] font-bold text-slate-400 hover:text-blue-600 transition-colors">Lab Integration</a>
-                <a href="#" className="text-[10px] font-bold text-slate-400 hover:text-blue-600 transition-colors">Legal Notices</a>
+                <a href="https://github.com/forlilab/AutoDock-Vina" target="_blank" rel="noreferrer" className="text-[10px] font-bold text-slate-400 hover:text-blue-600 transition-colors">AutoDock Vina</a>
+                <a href="https://github.com/discngine/fpocket" target="_blank" rel="noreferrer" className="text-[10px] font-bold text-slate-400 hover:text-blue-600 transition-colors">fpocket</a>
               </div>
             </div>
           </div>

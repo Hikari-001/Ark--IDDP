@@ -1,16 +1,35 @@
+import path from 'path';
 import { defineConfig, loadEnv } from 'vite';
 import react from '@vitejs/plugin-react';
 
 export default defineConfig(({ mode }) => {
-  // Load env file based on `mode` in the current working directory.
-  // Set the third parameter to '' to load all env regardless of the `VITE_` prefix.
-  const env = loadEnv(mode, process.cwd(), '');
-  return {
-    plugins: [react()],
-    define: {
-      // By default, Vite doesn't define process.env.
-      // We explicitly define process.env.API_KEY to ensure the Google GenAI SDK works.
-      'process.env.API_KEY': JSON.stringify(env.API_KEY),
-    },
-  };
+    const env = loadEnv(mode, '.', '');
+    return {
+      server: {
+        port: 3000,
+        host: '0.0.0.0',
+        proxy: {
+          '/api': {
+            target: env.VITE_DEV_API_TARGET || 'http://127.0.0.1:8000',
+            changeOrigin: true,
+          },
+        },
+      },
+      plugins: [react()],
+      build: {
+        rollupOptions: {
+          output: {
+            manualChunks: {
+              charts: ['recharts'],
+              icons: ['lucide-react'],
+            },
+          },
+        },
+      },
+      resolve: {
+        alias: {
+          '@': path.resolve(__dirname, '.'),
+        }
+      }
+    };
 });

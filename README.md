@@ -1,51 +1,42 @@
-<div align="center">
-  <img alt="Ark-IDDP " src="https://github.com/user-attachments/assets/0b82f5d7-0843-4487-a1b5-b8fd0ef4c032" width="20%"/>
+# 方舟智药 v3
 
-  # 方舟智药 (Ark-IDDP)
+以基因符号为入口的计算药物筛选原型。前端使用 React + Vite，后端使用
+FastAPI，实际调用 UniProt、RCSB PDB、ChEMBL、PubChem、P2Rank/fpocket 与
+AutoDock Vina，并可选使用 DeepSeek 生成计算证据摘要与机制假设。
 
-  **基于多组学图谱与大模型的 AI 药物发现一体化开源平台**
-  
-  *Decipher the Microenvironment, Design the Future.*
+当前版本增加了以下可信度与运维能力：
 
-  <p align="center">
-    <a href="https://react.dev/"><img src="https://img.shields.io/badge/React-19.2-61DAFB?logo=react&logoColor=white" alt="React"></a>
-    <a href="https://www.typescriptlang.org/"><img src="https://img.shields.io/badge/TypeScript-5.8-3178C6?logo=typescript&logoColor=white" alt="TypeScript"></a>
-    <a href="https://vitejs.dev/"><img src="https://img.shields.io/badge/Vite-6.2-646CFF?logo=vite&logoColor=white" alt="Vite"></a>
-    <a href="https://ai.google.dev/"><img src="https://img.shields.io/badge/Google_Gemini-Pro_1.5-FFB300?logo=google&logoColor=white" alt="Gemini AI"></a>
-    <a href="https://github.com/yourusername/ark-iddp/blob/main/LICENSE"><img src="https://img.shields.io/badge/License-MIT-green.svg" alt="License"></a>
-  </p>
-</div>
+- SQLite 持久化任务、受限并发队列、任务取消和重启恢复
+- 结构适用性评分，优先选择高分辨率、高覆盖、含共晶配体的实验结构
+- 无实验结构时回退 AlphaFold DB
+- 共晶配体重对接、RMSD 程序化验证和协议适用性状态
+- RDKit 构象生成与 ChEMBL 候选骨架多样性选择
+- 受体口袋邻域截取和 pH 7.4 加氢
+- 受体-配体复合物 PDB 与本地 Molstar 三维展示
+- 本地 Tailwind 与 Molstar 静态资源，不依赖前端 CDN
+- 外部数据库指数退避重试，ChEMBL 优先使用 UniProt 交叉引用的靶点 ID
 
----
+## 启动
 
-##  项目简介 (Introduction)
+1. 安装前端依赖：`npm install`
+2. 下载 Vina/P2Rank：`.\backend\install-tools.ps1`
+3. 准备 Python 环境：`backend\run.ps1` 会在首次运行时创建 `.venv`
+4. 配置 DeepSeek（可选）：将 `backend\.env.example` 复制为
+   `backend\.env`，填写 `DEEPSEEK_API_KEY`
+5. 同时启动前后端：`.\start-dev.ps1`
 
-**方舟智药 (Ark Intelligent Drug Discovery Platform)** 是一个集成化、自动化、智能化的生物医药 SaaS 平台。本项目以“基因符号 (Gene Symbol)”为唯一入口，融合了 Google Gemini 大模型的语义推理能力与 UniProt、ChEMBL、RCSB PDB 等权威生物数据库，实现了从靶点验证、结构预测、结合口袋分析到大规模虚拟筛选、药化属性评估的全链路闭环。
-                                “用代码解码生命，加速中国原研药诞生”
+前端地址：<http://127.0.0.1:3000>
 
+后端接口文档：<http://127.0.0.1:8000/docs>
 
+没有 DeepSeek 密钥时，页面和实际计算流程仍可运行，系统使用确定性的本地
+摘要模板。DeepSeek 只负责解释已有结果，不生成对接分数。
 
-## 核心特性 (Key Features)
+## 计算流程
 
--  **混合智能数据编排 (Hybrid Data Orchestration):** 采用“真实 API 数据优先，大模型 AI 辅助推理”的策略，彻底消除 AI 在生物学数据上的“幻觉”。
--  **一键式智能分析管线 (One-Click Pipeline):** 输入目标基因（如 `EGFR`, `TSPAN8`），系统自动执行 6 大核心步骤，输出具备临床转化潜力的候选先导化合物 (PCC)。
--  **内置合成致死药效预测 (Synthetic Lethality):** 突破传统分子对接仅看“物理结合”的局限，结合专利算法预测药物在特定基因网络下的“生物学致死效应”。
--  **出版级数据可视化 (Publication-Ready Viz):** 
-  - 集成 WebGL 实现 3D 蛋白质结构与结合口袋（Binding Pockets）的实时交互渲染。
-  - 集成 Recharts 自动绘制候选分子 ADMET 理化属性雷达图。
--  **极客风格终端交互 (Terminal UI):** 创新性地集成实时系统日志终端（System Log Terminal），让黑盒的药物筛选过程变得完全透明可释（Explainable AI）。
+`UniProt -> RCSB PDB/AlphaFold -> fpocket/P2Rank -> Open Babel
+-> 共晶配体重新对接与 RMSD 验证 -> ChEMBL -> PubChem -> AutoDock Vina
+-> 受体-配体复合物 -> Markdown/CSV`
 
-##  学术与专利背书 (Scientific Foundation)
-
-本平台的核心算法与靶点库受以下科研成果保护与支撑：
-*   **高分辨率靶点图谱：** 基于团队发表的 *Science Advances* 论文，独家定义了 **TSPAN8+ 染色质重塑成纤维细胞**等肿瘤微环境关键靶点。
-*   **核心算法专利 1：** 《一种基于遗传互作特征的抗肿瘤药物药效预测方法及系统》（CN118299060A）。
-*   **核心算法专利 2：** 《一种中晚期结直肠癌治疗方案决策算法》（CN114300089A）。
-
-##  快速开始 (Getting Started)
-
-### 前置要求 (Prerequisites)
-- [Node.js](https://nodejs.org/) (v18.0.0 或更高版本)
-- NPM, Yarn 或 pnpm
-
-
+Windows 主机当前使用 P2Rank 进行口袋几何检测；后端优先调用 fpocket，安装或
+配置 `FPOCKET_BIN` 后会自动切换到 fpocket。

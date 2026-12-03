@@ -22,3 +22,29 @@ dist-ssr
 *.njsproj
 *.sln
 *.sw?
+.pytest_cache/
+migrated_prompt_history/
+
+# Python backend
+backend/.env
+backend/.venv/
+backend/__pycache__/
+backend/app/__pycache__/
+backend/tests/__pycache__/
+backend/.pytest_cache/
+backend/data/jobs/*
+!backend/data/jobs/.gitkeep
+backend/data/ark.sqlite3
+backend/data/ark.sqlite3-*
+.last_job_id
+
+# Downloaded scientific tools and intermediate benchmark files
+backend/tools/p2rank_*/
+backend/tools/*.tar.gz
+backend/tools/*.exe
+backend/tools/*.pdb
+backend/tools/*.sdf
+backend/tools/*.pdbqt
+backend/tools/*.log
+backend/tools/p2rank-out/
+backend/tools/debug/
