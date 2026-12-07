@@ -112,7 +112,7 @@ export async function deleteAnalysisJob(jobId: string): Promise<void> {
   const response = await fetch(`${API_BASE}/api/jobs/${encodeURIComponent(jobId)}`, {
     method: 'DELETE',
   });
-  if (!response.ok) {
+  if (!response.ok && response.status !== 404) {
     const payload = await response.json().catch(() => null);
     throw new Error(payload?.detail || response.statusText);
   }

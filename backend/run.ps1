@@ -2,16 +2,50 @@ $ErrorActionPreference = "Stop"
 
 $backendRoot = Split-Path -Parent $MyInvocation.MyCommand.Path
 $projectRoot = Split-Path -Parent $backendRoot
-$python = Join-Path $backendRoot ".venv\Scripts\python.exe"
+$venvRoot = Join-Path $backendRoot ".venv"
+$python = Join-Path $venvRoot "Scripts\python.exe"
+$requirements = Join-Path $backendRoot "requirements.txt"
 
-if (-not (Test-Path -LiteralPath $python)) {
-    $bundledPython = "C:\Program Files\WindowsApps\OpenAI.CodexPrimaryRuntime.v26-1130-1169-0_26.1130.1169.0_x64__3k8sg7r9htsxt\dependencies\python\python.exe"
-    if (Test-Path -LiteralPath $bundledPython) {
-        & $bundledPython -m venv (Join-Path $backendRoot ".venv")
-    } else {
-        python -m venv (Join-Path $backendRoot ".venv")
+$venvValid = $false
+if (Test-Path -LiteralPath $python) {
+    & $python -c "import sys" 2>$null
+    $venvValid = $LASTEXITCODE -eq 0
+}
+
+if (-not $venvValid) {
+    # Codex runtime paths are versioned and change after desktop updates.
+    $candidatePythons = @(
+        (Join-Path $env:USERPROFILE ".cache\codex-runtimes\codex-primary-runtime\dependencies\python\python.exe")
+    )
+    $runtimePackage = Get-AppxPackage -Name "*CodexPrimaryRuntime*" -ErrorAction SilentlyContinue |
+        Sort-Object Version -Descending |
+        Select-Object -First 1
+    if ($runtimePackage) {
+        $candidatePythons += Join-Path $runtimePackage.InstallLocation "dependencies\python\python.exe"
     }
-    & $python -m pip install -r (Join-Path $backendRoot "requirements.txt")
+
+    $basePython = $candidatePythons |
+        Where-Object { Test-Path -LiteralPath $_ } |
+        Select-Object -First 1
+    if (-not $basePython) {
+        throw "未找到可用的 Python 3 运行时。请安装 Python 3.12 后重试。"
+    }
+
+    & $basePython -m venv --clear $venvRoot
+    $venvValid = $LASTEXITCODE -eq 0
+}
+
+$dependenciesValid = $false
+if ($venvValid) {
+    & $python -c "import fastapi, uvicorn" 2>$null
+    $dependenciesValid = $LASTEXITCODE -eq 0
+}
+
+if (-not $dependenciesValid) {
+    & $python -m pip install -r $requirements
+    if ($LASTEXITCODE -ne 0) {
+        throw "后端依赖安装失败。"
+    }
 }
 
 Set-Location $projectRoot

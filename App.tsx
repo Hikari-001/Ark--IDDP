@@ -25,6 +25,55 @@ import {
   type JobSnapshot,
 } from './services/apiService';
 
+const HISTORY_STORAGE_KEY = 'ark_history';
+const PENDING_DELETIONS_KEY = 'ark_pending_deletions';
+
+const readPendingDeletionIds = (): Set<string> => {
+  try {
+    const parsed = JSON.parse(localStorage.getItem(PENDING_DELETIONS_KEY) || '[]');
+    return new Set(
+      Array.isArray(parsed)
+        ? parsed.filter((jobId): jobId is string => typeof jobId === 'string')
+        : [],
+    );
+  } catch {
+    localStorage.removeItem(PENDING_DELETIONS_KEY);
+    return new Set();
+  }
+};
+
+const writePendingDeletionIds = (jobIds: Set<string>) => {
+  try {
+    localStorage.setItem(PENDING_DELETIONS_KEY, JSON.stringify([...jobIds].slice(0, 50)));
+  } catch {
+    // The active session still hides deleted records if browser storage is full.
+  }
+};
+
+let pendingDeletionSync: Promise<Set<string>> | null = null;
+
+const syncPendingDeletionQueue = (): Promise<Set<string>> => {
+  if (pendingDeletionSync) return pendingDeletionSync;
+
+  pendingDeletionSync = (async () => {
+    const pending = readPendingDeletionIds();
+    for (const jobId of pending) {
+      try {
+        await deleteAnalysisJob(jobId);
+        pending.delete(jobId);
+      } catch {
+        break;
+      }
+    }
+    writePendingDeletionIds(pending);
+    return pending;
+  })().finally(() => {
+    pendingDeletionSync = null;
+  });
+
+  return pendingDeletionSync;
+};
+
 const STEP_LABELS: Record<AnalysisStep, string> = {
   [AnalysisStep.IDLE]: '准备就绪',
   [AnalysisStep.TARGET_VALIDATION]: '靶标识别与证据核验',
@@ -277,42 +326,51 @@ const App: React.FC = () => {
 
   // Load History
   useEffect(() => {
-    const saved = localStorage.getItem('ark_history');
+    const saved = localStorage.getItem(HISTORY_STORAGE_KEY);
     let localHistory: AnalysisResult[] = [];
+    const pendingDeletions = readPendingDeletionIds();
     try {
       const parsed = saved ? JSON.parse(saved) : [];
       if (Array.isArray(parsed)) {
-        localHistory = parsed.filter(item => item?.gene?.symbol);
+        localHistory = parsed.filter(
+          item => item?.gene?.symbol
+            && (!item.jobId || !pendingDeletions.has(item.jobId)),
+        );
         setHistory(localHistory);
       }
     } catch {
-      localStorage.removeItem('ark_history');
+      localStorage.removeItem(HISTORY_STORAGE_KEY);
     }
-    void listAnalysisJobs(10)
-      .then(jobs => {
-        const completed = jobs
-          .filter(job => job.status === "completed" && job.result)
-          .map(job => ({ ...job.result!, reportMarkdown: undefined }));
-        const merged = [...completed, ...localHistory]
-          .filter((item, index, items) =>
-            items.findIndex(candidate =>
-              (candidate.jobId && item.jobId)
-                ? candidate.jobId === item.jobId
-                : candidate.gene.symbol === item.gene.symbol
-                  && candidate.timestamp === item.timestamp
-            ) === index
-          )
-          .slice(0, 10);
-        setHistory(merged);
-        try {
-          localStorage.setItem('ark_history', JSON.stringify(merged));
-        } catch {
-          // Server-backed history still works if local storage is full.
-        }
-      })
-      .catch(() => {
-        // Local history remains usable when the backend is offline.
-      });
+
+    void (async () => {
+      const unresolvedDeletions = await syncPendingDeletionQueue();
+      const jobs = await listAnalysisJobs(10);
+      const completed = jobs
+        .filter(
+          job => job.status === "completed"
+            && job.result
+            && !unresolvedDeletions.has(job.job_id),
+        )
+        .map(job => ({ ...job.result!, reportMarkdown: undefined }));
+      const merged = [...completed, ...localHistory]
+        .filter((item, index, items) =>
+          items.findIndex(candidate =>
+            (candidate.jobId && item.jobId)
+              ? candidate.jobId === item.jobId
+              : candidate.gene.symbol === item.gene.symbol
+                && candidate.timestamp === item.timestamp
+          ) === index
+        )
+        .slice(0, 10);
+      setHistory(merged);
+      try {
+        localStorage.setItem(HISTORY_STORAGE_KEY, JSON.stringify(merged));
+      } catch {
+        // Server-backed history still works if local storage is full.
+      }
+    })().catch(() => {
+      // Local history remains usable when the backend is offline.
+    });
   }, []);
 
   useEffect(() => {
@@ -337,6 +395,9 @@ const App: React.FC = () => {
         if (!active) return;
         setHealth(snapshot);
         setHealthStatus(snapshot.status === "ok" ? "online" : "offline");
+        if (snapshot.status === "ok") {
+          void syncPendingDeletionQueue();
+        }
       } catch {
         if (active) setHealthStatus("offline");
       }
@@ -360,7 +421,7 @@ const App: React.FC = () => {
         ...previous.filter(h => h.gene.symbol !== newResult.gene.symbol).slice(0, 9),
       ];
       try {
-        localStorage.setItem('ark_history', JSON.stringify(updated));
+        localStorage.setItem(HISTORY_STORAGE_KEY, JSON.stringify(updated));
       } catch {
         showToast("本地历史记录空间不足，本次结果未保存到浏览器", "info");
       }
@@ -371,25 +432,30 @@ const App: React.FC = () => {
   const deleteHistoryItem = async (indexToDelete: number, e: React.MouseEvent) => {
     e.stopPropagation();
     const item = history[indexToDelete];
-    if (item?.jobId) {
-      try {
-        await deleteAnalysisJob(item.jobId);
-      } catch (err) {
-        showToast(
-          err instanceof Error ? `服务端记录删除失败：${err.message}` : "服务端记录删除失败",
-          "info",
-        );
-        return;
-      }
-    }
     const updated = history.filter((_, idx) => idx !== indexToDelete);
     setHistory(updated);
     try {
-      localStorage.setItem('ark_history', JSON.stringify(updated));
+      localStorage.setItem(HISTORY_STORAGE_KEY, JSON.stringify(updated));
     } catch {
       // The in-memory state is still updated even if browser storage is unavailable.
     }
-    showToast("记录已删除", "info");
+
+    if (!item?.jobId) {
+      showToast("记录已删除", "info");
+      return;
+    }
+
+    const pending = readPendingDeletionIds();
+    pending.add(item.jobId);
+    writePendingDeletionIds(pending);
+    try {
+      await deleteAnalysisJob(item.jobId);
+      pending.delete(item.jobId);
+      writePendingDeletionIds(pending);
+      showToast("记录已删除", "info");
+    } catch {
+      showToast("本地记录已删除，服务端连接恢复后将自动同步", "info");
+    }
   };
 
   const addLog = (message: string) => {
